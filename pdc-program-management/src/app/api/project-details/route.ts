@@ -1,0 +1,57 @@
+import { NextResponse } from "next/server";
+import {
+  readProjectDetails,
+  writeProjectDetails,
+} from "@/lib/sheets";
+import { requireEditor } from "@/lib/auth-guard";
+
+export const dynamic = "force-dynamic";
+
+/** GET /api/project-details?project=X — 读 Onepage 表项目详情 */
+export async function GET(req: Request) {
+  try {
+    const url = new URL(req.url);
+    const project = url.searchParams.get("project")?.trim() ?? "";
+    if (!project) {
+      return NextResponse.json({ error: "缺少 project 参数" }, { status: 400 });
+    }
+    const fields = await readProjectDetails(project);
+    return NextResponse.json({ project, fields });
+  } catch (err) {
+    console.error("[api/project-details] GET", err);
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "读取失败" },
+      { status: 502 },
+    );
+  }
+}
+
+/** POST /api/project-details — 写入/更新 Onepage 表项目详情
+ *  body: { project: string, fields: Record<string, string> }
+ */
+export async function POST(req: Request) {
+  const guard = await requireEditor();
+  if (!guard.ok) return guard.response;
+
+  let body: { project?: string; fields?: Record<string, string> };
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: "请求体无效" }, { status: 400 });
+  }
+  const project = body.project?.trim() ?? "";
+  const fields = body.fields ?? {};
+  if (!project) {
+    return NextResponse.json({ error: "缺少 project" }, { status: 400 });
+  }
+  try {
+    await writeProjectDetails(project, fields);
+    return NextResponse.json({ ok: true, project });
+  } catch (err) {
+    console.error("[api/project-details] POST", err);
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "保存失败" },
+      { status: 502 },
+    );
+  }
+}

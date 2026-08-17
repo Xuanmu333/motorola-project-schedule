@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import Providers from "./providers";
-import Sidebar from "@/components/Sidebar";
+import TopNav from "@/components/TopNav";
+import { RoadmapControlsProvider } from "@/lib/roadmap-controls";
 import "./globals.css";
 
 const geistSans = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
@@ -20,12 +21,13 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     >
       <body className="min-h-full">
         <Providers>
-          <div className="flex min-h-screen">
-            <Sidebar />
-            <main className="min-w-0 flex-1 overflow-x-auto bg-[#fafafa]">
+          <RoadmapControlsProvider>
+            <TopNav />
+            {/* 顶部 72px 固定导航,内容区留出相同高度避免被遮挡;浅色主题背景 */}
+            <main className="min-h-screen overflow-x-auto bg-[#fafafa] pt-[72px]">
               {children}
             </main>
-          </div>
+          </RoadmapControlsProvider>
         </Providers>
       </body>
     </html>

@@ -1,4 +1,5 @@
 import { auth } from "@/auth";
+import { isApprovedUser } from "@/lib/access-approval";
 
 export interface EditSession {
   email: string;
@@ -9,21 +10,15 @@ export interface EditSession {
 /**
  * 校验当前请求的登录态与编辑权限。
  * - 未登录:返回 null(canEdit=false)
- * - 已登录:根据 EDITOR_EMAILS 白名单判定可编辑
- *   - EDITOR_EMAILS 为空 → 所有登录用户可编辑
- *   - 否则仅白名单内邮箱可编辑
+ * - 已登录:审批通过(EDITOR_EMAILS 管理员 或 Access Requests 表 Approved)即可编辑
+ *   (登录入口已拦截未审批用户,此处逻辑与登录一致)
  */
 export async function getEditSession(): Promise<EditSession | null> {
   const session = await auth();
   const email = session?.user?.email;
   if (!email) return null;
 
-  const allowlist = (process.env.EDITOR_EMAILS ?? "")
-    .split(",")
-    .map((e) => e.trim().toLowerCase())
-    .filter(Boolean);
-  const canEdit =
-    allowlist.length === 0 || allowlist.includes(email.toLowerCase());
+  const canEdit = await isApprovedUser(email);
   return { email, canEdit };
 }
 

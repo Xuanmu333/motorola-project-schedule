@@ -24,11 +24,38 @@ function requireRequestsId(): string {
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+/** 简单速率限制:每 IP 每分钟最多 10 次(内存 Map,防脚本刷表) */
+const RATE_LIMIT = { windowMs: 60_000, max: 10 };
+const hits = new Map<string, { count: number; resetAt: number }>();
+
+function rateLimited(ip: string): boolean {
+  const now = Date.now();
+  const rec = hits.get(ip);
+  if (!rec || now >= rec.resetAt) {
+    hits.set(ip, { count: 1, resetAt: now + RATE_LIMIT.windowMs });
+    return false;
+  }
+  rec.count += 1;
+  return rec.count > RATE_LIMIT.max;
+}
+
+/** 从请求获取客户端 IP(Cloud Run 提供 X-Forwarded-For) */
+function clientIp(req: Request): string {
+  const fwd = req.headers.get("x-forwarded-for");
+  if (fwd) return fwd.split(",")[0].trim();
+  return "unknown";
+}
+
 /**
  * POST /api/access-requests — 提交访问申请,写入 Google Sheets
  * body: { name, email, department?, reason }
  */
 export async function POST(req: Request) {
+  const ip = clientIp(req);
+  if (rateLimited(ip)) {
+    return NextResponse.json({ error: "提交过于频繁,请稍后再试" }, { status: 429 });
+  }
+
   let body: { name?: string; email?: string; department?: string; reason?: string };
   try {
     body = await req.json();
@@ -77,9 +104,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: true });
   } catch (err) {
     console.error("[api/access-requests] POST", err);
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : "提交失败" },
-      { status: 502 },
-    );
+    // 不向客户端泄漏底层错误(可能含表 ID/范围等内部信息)
+    return NextResponse.json({ error: "提交失败,请稍后重试" }, { status: 502 });
   }
 }

@@ -1,6 +1,9 @@
 import { google, type sheets_v4 } from "googleapis";
 import {
+  DESIGN_TEAM_OPTIONS,
+  MONTH_NAMES,
   PHASES,
+  PRODUCT_FAMILY_OPTIONS,
   sanitizeSheetTitle,
   type Dimension,
 } from "@/lib/constants";
@@ -68,7 +71,7 @@ async function ensureSheet(spreadsheetId: string, title: string): Promise<void> 
 
 /* ============================ Roadmap ============================ */
 
-/** 读取 Roadmap:Row1 = 表头(Year-Month),Col A = Price,单元格 = 项目名 */
+/** 读取 Roadmap:行1=年份(合并),行2=英文月份,行3+=数据;months 为 "YYYY-MM" 内部 key */
 export async function readRoadmap(
   spreadsheetId: string = requireRoadmapId(),
   sheetTitle = "Roadmap",
@@ -81,25 +84,44 @@ export async function readRoadmap(
   const res = await sheets.spreadsheets.values.get({
     spreadsheetId,
     range: `${sheetTitle}!A1:ZZ500`,
+    valueRenderOption: "UNFORMATTED_VALUE",
   });
   const rows = res.data.values ?? [];
-  const months = (rows[0] ?? []).slice(1).filter(Boolean);
-  const cells: RoadmapData["cells"] = {};
+  const yearRow = rows[0] ?? [];
+  const monthRow = rows[1] ?? [];
 
-  for (let r = 1; r < rows.length; r++) {
-    const price = rows[r][0]?.trim();
+  // 组合年份+月份名 → "YYYY-MM",并记录列号避免错位
+  // 注意:年份行是合并单元格,非左上角列为空,需前向填充
+  const monthCols: { month: string; col: number }[] = [];
+  const maxCols = Math.max(yearRow.length, monthRow.length);
+  let prevYear = "";
+  for (let c = 1; c < maxCols; c++) {
+    const rawY = String(yearRow[c] ?? "").trim();
+    if (rawY) prevYear = rawY;
+    if (!prevYear) continue;
+    const m = String(monthRow[c] ?? "").trim();
+    const mi = MONTH_NAMES.indexOf(m as (typeof MONTH_NAMES)[number]);
+    if (mi === -1) continue;
+    monthCols.push({ month: `${prevYear}-${String(mi + 1).padStart(2, "0")}`, col: c });
+  }
+  const months = monthCols.map((x) => x.month);
+
+  const cells: RoadmapData["cells"] = {};
+  for (let r = 2; r < rows.length; r++) {
+    const price = String(rows[r][0] ?? "").trim();
     if (!price) continue;
-    cells[price] = {};
-    for (let c = 1; c < rows[r].length; c++) {
-      const month = months[c - 1];
-      if (month && rows[r][c]) cells[price][month] = rows[r][c].trim();
+    // 同一 price 可能出现多行(重复数据),合并而非覆盖,避免丢失单元格
+    cells[price] = cells[price] ?? {};
+    for (const { month, col } of monthCols) {
+      const v = String(rows[r][col] ?? "").trim();
+      if (v) cells[price][month] = v;
     }
   }
-  const prices = rows.slice(1).map((r) => r[0]?.trim()).filter(Boolean);
+  const prices = rows.slice(2).map((r) => String(r[0] ?? "").trim()).filter(Boolean);
   return { prices, months, cells };
 }
 
-/** 在 Roadmap 中定位 price 行号与 month 列号;不存在则自动追加行/列 */
+/** 在 Roadmap 中定位 price 行号与 year+month 列号;不存在则自动追加行/列 */
 async function locateRoadmapCell(
   spreadsheetId: string,
   sheetTitle: string,
@@ -109,37 +131,90 @@ async function locateRoadmapCell(
   const sheets = getSheets();
   const res = await sheets.spreadsheets.values.get({
     spreadsheetId,
-    range: `${sheetTitle}!A1:ZZ500`,
+    range: `${sheetTitle}!A1:ZZ3`,
+    valueRenderOption: "UNFORMATTED_VALUE",
   });
   const rows = res.data.values ?? [];
-  const header = rows[0] ?? [];
+  const yearRow = rows[0] ?? [];
+  const monthRow = rows[1] ?? [];
 
-  let row = rows.findIndex((r) => r[0]?.trim() === price);
+  const year = month.slice(0, 4);
+  const mi = Number(month.slice(5, 7)) - 1;
+  const monthName = MONTH_NAMES[mi];
+
+  // 定位列:year + 月份名组合匹配(年份行合并,前向填充)
+  const maxCols = Math.max(yearRow.length, monthRow.length, 2);
+  let col = -1;
+  let prevYear = "";
+  for (let c = 1; c < maxCols; c++) {
+    const rawY = String(yearRow[c] ?? "").trim();
+    if (rawY) prevYear = rawY;
+    if (
+      prevYear === year &&
+      String(monthRow[c] ?? "").trim() === monthName
+    ) {
+      col = c + 1; // c 是 0-based 数组索引 → 1-based 列号
+      break;
+    }
+  }
+  if (col === -1) {
+    // 追加列:插到该年份组的最后一列之后(保持年份连续)
+    const sheetId = await getSheetId(spreadsheetId, sheetTitle);
+    if (sheetId === null) throw new Error(`工作表不存在: ${sheetTitle}`);
+    let insertAt = maxCols - 1;
+    // 正序前向填充,找该年份组的最后一列(合并单元格非左上角为空)
+    let py = "";
+    for (let c = 1; c < maxCols; c++) {
+      const ry = String(yearRow[c] ?? "").trim();
+      if (ry) py = ry;
+      if (py === year) insertAt = c;
+    }
+    await sheets.spreadsheets.batchUpdate({
+      spreadsheetId,
+      requestBody: {
+        requests: [
+          {
+            insertDimension: {
+              range: {
+                sheetId,
+                dimension: "COLUMNS",
+                startIndex: insertAt,
+                endIndex: insertAt + 1,
+              },
+              inheritFromBefore: false,
+            },
+          },
+        ],
+      },
+    });
+    const colLetter = colToLetters(insertAt + 1);
+    await sheets.spreadsheets.values.update({
+      spreadsheetId,
+      range: `${sheetTitle}!${colLetter}1:${colLetter}2`,
+      valueInputOption: "USER_ENTERED",
+      requestBody: { values: [[year], [monthName]] },
+    });
+    col = insertAt + 1;
+  }
+
+  // 定位行:数据区(行3+)中价格匹配;不存在则追加行
+  const data = await sheets.spreadsheets.values.get({
+    spreadsheetId,
+    range: `${sheetTitle}!A3:A500`,
+  });
+  const dataRows = data.data.values ?? [];
+  let row = dataRows.findIndex((r) => r[0]?.trim() === price);
   if (row === -1) {
-    // 追加行(末尾)
-    const lastRow = rows.length + 1;
+    const lastRow = dataRows.length + 3;
     await sheets.spreadsheets.values.update({
       spreadsheetId,
       range: `${sheetTitle}!A${lastRow}`,
       valueInputOption: "USER_ENTERED",
       requestBody: { values: [[price]] },
     });
-    row = lastRow - 1; // 0-based
+    row = lastRow - 3;
   }
-
-  let col = header.findIndex((h) => h.trim() === month);
-  if (col === -1) {
-    // 追加列(表头行末尾)
-    col = header.length;
-    const colLetter = colToLetters(col);
-    await sheets.spreadsheets.values.update({
-      spreadsheetId,
-      range: `${sheetTitle}!${colLetter}1`,
-      valueInputOption: "USER_ENTERED",
-      requestBody: { values: [[month]] },
-    });
-  }
-  return { row: row + 1, col: col + 1 }; // 1-based 行号 / 列号
+  return { row: row + 3, col }; // 1-based
 }
 
 /** 写入 Roadmap 单元格;value 为空字符串即清除(删除数据) */
@@ -159,6 +234,151 @@ export async function setRoadmapCell(
     range: cell,
     valueInputOption: "USER_ENTERED",
     requestBody: { values: [[value]] },
+  });
+}
+
+/* ============================ Roadmap 增行/增列 ============================ */
+
+/** 新增 Price 行:数值按降序插入(1899→21),非数值追加末尾;已存在则忽略 */
+export async function addRoadmapPrice(
+  price: string,
+  spreadsheetId: string = requireRoadmapId(),
+  sheetTitle = "Roadmap",
+): Promise<void> {
+  const sheets = getSheets();
+  const name = price.trim();
+  if (!name) throw new Error("Price 不能为空");
+
+  const res = await sheets.spreadsheets.values.get({
+    spreadsheetId,
+    range: `${sheetTitle}!A3:A500`,
+    valueRenderOption: "UNFORMATTED_VALUE",
+  });
+  const existing = (res.data.values ?? [])
+    .map((r) => String(r[0] ?? "").trim())
+    .filter(Boolean);
+  if (existing.includes(name)) throw new Error(`价格 ${name} 已存在,不能重复添加`);
+
+  const num = Number(name);
+  const isNum = Number.isFinite(num);
+  let insertAt = existing.length;
+  if (isNum) {
+    for (let i = 0; i < existing.length; i++) {
+      const p = Number(existing[i]);
+      if (!Number.isFinite(p) || num > p) {
+        insertAt = i;
+        break;
+      }
+    }
+  }
+
+  const sheetId = await getSheetId(spreadsheetId, sheetTitle);
+  if (sheetId === null) throw new Error(`工作表不存在: ${sheetTitle}`);
+  // 数据区从行 3(0-based 2)开始,插入空行
+  await sheets.spreadsheets.batchUpdate({
+    spreadsheetId,
+    requestBody: {
+      requests: [
+        {
+          insertDimension: {
+            range: {
+              sheetId,
+              dimension: "ROWS",
+              startIndex: 2 + insertAt,
+              endIndex: 3 + insertAt,
+            },
+            inheritFromBefore: false,
+          },
+        },
+      ],
+    },
+  });
+  const row = 3 + insertAt;
+  await sheets.spreadsheets.values.update({
+    spreadsheetId,
+    range: `${sheetTitle}!A${row}`,
+    valueInputOption: "USER_ENTERED",
+    requestBody: { values: [[name]] },
+  });
+}
+
+/** 新增年份:在表头末尾追加 12 列(年份合并单元格 + Jan..Dec 月份行) */
+export async function addRoadmapYear(
+  year: string,
+  spreadsheetId: string = requireRoadmapId(),
+  sheetTitle = "Roadmap",
+): Promise<void> {
+  const sheets = getSheets();
+  const y = year.trim();
+  if (!/^\d{4}$/.test(y)) throw new Error("年份格式应为 YYYY");
+
+  const sheetId = await getSheetId(spreadsheetId, sheetTitle);
+  if (sheetId === null) throw new Error(`工作表不存在: ${sheetTitle}`);
+
+  const res = await sheets.spreadsheets.values.get({
+    spreadsheetId,
+    range: `${sheetTitle}!A1:ZZ2`,
+    valueRenderOption: "UNFORMATTED_VALUE",
+  });
+  const rows = res.data.values ?? [];
+  const maxCols = Math.max(rows[0]?.length ?? 1, rows[1]?.length ?? 1);
+
+  // 年份已存在检查(年份行合并,前向填充)
+  let prevYear = "";
+  for (let c = 1; c < maxCols; c++) {
+    const ry = String(rows[0]?.[c] ?? "").trim();
+    if (ry) prevYear = ry;
+    if (prevYear === y) throw new Error(`年份 ${y} 已存在`);
+  }
+
+  // 追加 12 列
+  const startCol = maxCols;     // 0-based
+  const endCol = maxCols + 12;  // 0-based 开区间
+
+  // 工作表网格列数不足时先扩展(默认 grid 只有 97 列)
+  await sheets.spreadsheets.batchUpdate({
+    spreadsheetId,
+    requestBody: {
+      requests: [
+        {
+          updateSheetProperties: {
+            properties: {
+              sheetId,
+              gridProperties: { columnCount: endCol },
+            },
+            fields: "gridProperties.columnCount",
+          },
+        },
+      ],
+    },
+  });
+
+  const startL = colToLetters(startCol + 1);
+  const endL = colToLetters(endCol);
+  await sheets.spreadsheets.values.update({
+    spreadsheetId,
+    range: `${sheetTitle}!${startL}1:${endL}2`,
+    valueInputOption: "USER_ENTERED",
+    requestBody: { values: [Array(12).fill(y), [...MONTH_NAMES]] },
+  });
+  await sheets.spreadsheets.batchUpdate({
+    spreadsheetId,
+    requestBody: {
+      requests: [
+        {
+          mergeCells: {
+            range: {
+              sheetId,
+              startRowIndex: 0,
+              endRowIndex: 1,
+              startColumnIndex: startCol,
+              endColumnIndex: endCol,
+            },
+            mergeType: "MERGE_ALL",
+          },
+        },
+      ],
+    },
   });
 }
 
@@ -251,6 +471,45 @@ export async function setScheduleCell(
   });
 }
 
+/* ============================ 项目对照表 ============================ */
+
+export interface ProjectMeta {
+  /** C 列 Design Team(可能为空 → uncategorized) */
+  designTeam: string;
+  /** D 列 Product Family(可能为空 → uncategorized) */
+  productFamily: string;
+}
+
+function requireReferenceId(): string {
+  const id = process.env.REFERENCE_SPREADSHEET_ID;
+  if (!id) throw new Error("REFERENCE_SPREADSHEET_ID 未配置");
+  return id;
+}
+
+/** 读取项目对照表:以 B 列(Project)为 key,返回 C 列(Design Team)+D 列(Product Family) */
+export async function readProjectReference(
+  spreadsheetId: string = requireReferenceId(),
+  sheetTitle = "Roadmap",
+): Promise<Record<string, ProjectMeta>> {
+  const sheets = getSheets();
+  const res = await sheets.spreadsheets.values.get({
+    spreadsheetId,
+    range: `${sheetTitle}!B1:D1000`,
+    valueRenderOption: "UNFORMATTED_VALUE",
+  });
+  const rows = res.data.values ?? [];
+  const map: Record<string, ProjectMeta> = {};
+  for (const r of rows.slice(1)) {
+    const name = String(r[0] ?? "").trim(); // B 列 Project
+    if (!name) continue;
+    map[name] = {
+      designTeam: String(r[1] ?? "").trim(), // C 列
+      productFamily: String(r[2] ?? "").trim(), // D 列
+    };
+  }
+  return map;
+}
+
 /* ============================ 工具 ============================ */
 
 function colToLetters(n: number): string {
@@ -261,4 +520,148 @@ function colToLetters(n: number): string {
     n = Math.floor(n / 26);
   }
   return s;
+}
+
+import { ONEPAGE_FIELDS } from "@/lib/constants";
+
+/** Onepage 表:项目详情字段(表头 = 字段名,每行一个项目,A 列为 Project 名) */
+const ONEPAGE_HEADER = ["Project", ...ONEPAGE_FIELDS];
+
+interface OnepageData {
+  header: string[];
+  rows: Record<string, string>[];
+  /** 表头所在行(0-based);-1 表示表头不存在 */
+  headerRow: number;
+}
+
+/** 读 Onepage 全表;自动查找含 "Project" 的表头行(不一定在第 1 行) */
+async function readOnepage(): Promise<OnepageData> {
+  const sheets = getSheets();
+  const res = await sheets.spreadsheets.values.get({
+    spreadsheetId: requireRoadmapId(),
+    range: "Onepage!A1:Z1000",
+  });
+  const values = res.data.values ?? [];
+  // 在前 5 行内找表头行
+  let headerRow = -1;
+  for (let i = 0; i < Math.min(values.length, 5); i++) {
+    if ((values[i] ?? []).includes("Project")) {
+      headerRow = i;
+      break;
+    }
+  }
+  if (headerRow === -1) {
+    // 表头不存在(空表或首行空):返回空结构,由写入方负责创建表头
+    return { header: [], rows: [], headerRow: -1 };
+  }
+  const header = values[headerRow];
+  const rows = values.slice(headerRow + 1).map((r) => {
+    const obj: Record<string, string> = {};
+    header.forEach((h, i) => {
+      obj[h] = r[i]?.trim() ?? "";
+    });
+    return obj;
+  });
+  return { header, rows, headerRow };
+}
+
+/** 读 Onepage 表的筛选选项(Design Team=B 列,Product Family=C 列,去重) */
+export async function readOnepageFilterOptions(): Promise<{
+  designs: string[];
+  families: string[];
+  hasUncategorized: boolean;
+}> {
+  const { rows } = await readOnepage();
+  const designs = new Set<string>();
+  const families = new Set<string>();
+  let hasUncategorized = false;
+  for (const r of rows) {
+    const d = r["Design Team"]?.trim();
+    const f = r["Product Family"]?.trim();
+    if (d) designs.add(d);
+    else hasUncategorized = true;
+    if (f) families.add(f);
+    else hasUncategorized = true;
+  }
+  // 选项以常量全量集为准:families 合并新分类(即使表里暂无数据),
+  // designs 只保留仍在选项中的值(已删除的如 IoT 不再出现在筛选器)
+  for (const f of PRODUCT_FAMILY_OPTIONS) families.add(f);
+  for (const d of [...designs]) {
+    if (!DESIGN_TEAM_OPTIONS.includes(d)) designs.delete(d);
+  }
+  return {
+    designs: [...designs].sort(),
+    families: [...families].sort(),
+    hasUncategorized,
+  };
+}
+
+/** 读 Onepage 表的项目元数据映射(project → Design Team / Product Family) */
+export async function readOnepageProjectMeta(): Promise<
+  Record<string, { designTeam: string; productFamily: string }>
+> {
+  const { rows } = await readOnepage();
+  const meta: Record<string, { designTeam: string; productFamily: string }> = {};
+  for (const r of rows) {
+    const p = r["Project"]?.trim();
+    if (!p) continue;
+    meta[p] = {
+      designTeam: r["Design Team"]?.trim() ?? "",
+      productFamily: r["Product Family"]?.trim() ?? "",
+    };
+  }
+  return meta;
+}
+
+/** 读单个项目详情(Onepage 表);无数据返回空对象 */
+export async function readProjectDetails(
+  project: string,
+): Promise<Record<string, string>> {
+  const { rows } = await readOnepage();
+  const p = project.trim();
+  return rows.find((r) => r["Project"] === p) ?? {};
+}
+
+/** 写入/更新项目详情(Onepage 表);已存在则更新该行,否则追加新行 */
+export async function writeProjectDetails(
+  project: string,
+  fields: Record<string, string>,
+): Promise<void> {
+  const sheets = getSheets();
+  const { rows, headerRow } = await readOnepage();
+  const rowIdx = rows.findIndex((r) => r["Project"] === project.trim());
+  const values = ONEPAGE_HEADER.map((h) =>
+    h === "Project" ? project : fields[h] ?? "",
+  );
+  if (rowIdx >= 0) {
+    // 更新已有数据行
+    await sheets.spreadsheets.values.update({
+      spreadsheetId: requireRoadmapId(),
+      range: `Onepage!A${headerRow + rowIdx + 2}`,
+      valueInputOption: "USER_ENTERED",
+      requestBody: { values: [values] },
+    });
+  } else if (headerRow === -1) {
+    // 表头不存在:先写入表头到第 1 行,再追加数据到第 2 行
+    await sheets.spreadsheets.values.update({
+      spreadsheetId: requireRoadmapId(),
+      range: "Onepage!A1",
+      valueInputOption: "USER_ENTERED",
+      requestBody: { values: [ONEPAGE_HEADER] },
+    });
+    await sheets.spreadsheets.values.append({
+      spreadsheetId: requireRoadmapId(),
+      range: "Onepage!A2:Z",
+      valueInputOption: "USER_ENTERED",
+      requestBody: { values: [values] },
+    });
+  } else {
+    // 追加数据行
+    await sheets.spreadsheets.values.append({
+      spreadsheetId: requireRoadmapId(),
+      range: "Onepage!A2:Z",
+      valueInputOption: "USER_ENTERED",
+      requestBody: { values: [values] },
+    });
+  }
 }

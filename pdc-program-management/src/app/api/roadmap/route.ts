@@ -1,14 +1,37 @@
 import { NextResponse } from "next/server";
-import { readRoadmap, setRoadmapCell } from "@/lib/sheets";
+import {
+  addRoadmapPrice,
+  addRoadmapYear,
+  readOnepageFilterOptions,
+  readOnepageProjectMeta,
+  readProjectReference,
+  readRoadmap,
+  setRoadmapCell,
+} from "@/lib/sheets";
 import { requireEditor } from "@/lib/auth-guard";
 
 export const dynamic = "force-dynamic";
 
-/** GET /api/roadmap — 读取 Roadmap 全表 */
+/** GET /api/roadmap — 读取 Roadmap 全表 + 对照元数据 + Onepage 筛选选项与项目元数据 */
 export async function GET() {
   try {
-    const data = await readRoadmap();
-    return NextResponse.json(data);
+    const [data, projects, filterOptions, onepageProjects] = await Promise.all([
+      readRoadmap(),
+      readProjectReference().catch(() => ({})), // 对照表不可用时不影响主数据
+      // 筛选选项:Onepage 表 B/C 列;读取失败时省略,由客户端回退对照表
+      readOnepageFilterOptions().catch(() => undefined),
+      // 项目元数据(Design Team/Product Family):Onepage 表优先,客户端用于筛选匹配
+      readOnepageProjectMeta().catch(() => ({})),
+    ]);
+    return NextResponse.json(
+      {
+        ...data,
+        projects,
+        onepageProjects,
+        ...(filterOptions ? { filterOptions } : {}),
+      },
+      { headers: { "Cache-Control": "no-store" } },
+    );
   } catch (err) {
     console.error("[api/roadmap] GET", err);
     return NextResponse.json(
@@ -18,17 +41,65 @@ export async function GET() {
   }
 }
 
-/** POST /api/roadmap — 写入/更新单元格;value 为空字符串即清除该格 */
+/** POST /api/roadmap — 写入/更新单元格;value 为空字符串即清除该格
+ *  支持 action:
+ *  - 默认: { price, month, value } 写单元格
+ *  - { action: "addPrice", price } 新增 Price 行(降序插入)
+ *  - { action: "addYear", year } 新增年份(自动生成 12 个月份列)
+ */
 export async function POST(req: Request) {
   const guard = await requireEditor();
   if (!guard.ok) return guard.response;
 
-  let body: { price?: string; month?: string; value?: string };
+  let body: {
+    action?: string;
+    price?: string;
+    month?: string;
+    value?: string;
+    year?: string;
+  };
   try {
     body = await req.json();
   } catch {
     return NextResponse.json({ error: "请求体无效" }, { status: 400 });
   }
+
+  // 新增 Price 行
+  if (body.action === "addPrice") {
+    const price = body.price?.trim();
+    if (!price) {
+      return NextResponse.json({ error: "缺少 price" }, { status: 400 });
+    }
+    try {
+      await addRoadmapPrice(price);
+      return NextResponse.json({ ok: true });
+    } catch (err) {
+      console.error("[api/roadmap] POST addPrice", err);
+      return NextResponse.json(
+        { error: err instanceof Error ? err.message : "添加失败" },
+        { status: 502 },
+      );
+    }
+  }
+
+  // 新增年份(自动生成 12 个月份列)
+  if (body.action === "addYear") {
+    const year = body.year?.trim();
+    if (!year) {
+      return NextResponse.json({ error: "缺少 year" }, { status: 400 });
+    }
+    try {
+      await addRoadmapYear(year);
+      return NextResponse.json({ ok: true });
+    } catch (err) {
+      console.error("[api/roadmap] POST addYear", err);
+      return NextResponse.json(
+        { error: err instanceof Error ? err.message : "添加失败" },
+        { status: 502 },
+      );
+    }
+  }
+
   const { price, month, value } = body;
   if (!price?.trim() || !month?.trim()) {
     return NextResponse.json(
