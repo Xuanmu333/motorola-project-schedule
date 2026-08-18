@@ -1,12 +1,28 @@
 "use client";
 
 import { useSearchParams } from "next/navigation";
-import { Suspense } from "react";
+import { useRouter } from "next/navigation";
+import { useSession } from "next-auth/react";
+import { Suspense, useEffect } from "react";
 
 function LoginContent() {
   const params = useSearchParams();
+  const router = useRouter();
+  const { status } = useSession();
   const error = params.get("error");
   const denied = error === "AccessDenied";
+
+  useEffect(() => {
+    if (status === "authenticated") router.replace("/schedule");
+  }, [router, status]);
+
+  if (status === "loading" || status === "authenticated") {
+    return (
+      <main style={{ minHeight: "100vh", display: "grid", placeItems: "center", background: "#fafafa", fontFamily: "system-ui, -apple-system, 'Segoe UI', sans-serif" }}>
+        <p style={{ color: "#666", fontSize: 14 }}>{status === "authenticated" ? "正在进入系统…" : "正在检查登录状态…"}</p>
+      </main>
+    );
+  }
 
   return (
     <main

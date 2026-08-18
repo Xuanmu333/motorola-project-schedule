@@ -441,7 +441,7 @@ async function ensureScheduleTableHeader(
     fields: "sheets.properties(sheetId,title,gridProperties)",
   });
   const props = meta.data.sheets?.find((sheet) => sheet.properties?.title === sheetTitle)?.properties;
-  if (!props?.sheetId) throw new Error(`工作表不存在: ${sheetTitle}`);
+  if (props?.sheetId == null) throw new Error(`工作表不存在: ${sheetTitle}`);
   const currentColumns = props.gridProperties?.columnCount ?? 0;
   if (currentColumns < expected.length) {
     await sheets.spreadsheets.batchUpdate({

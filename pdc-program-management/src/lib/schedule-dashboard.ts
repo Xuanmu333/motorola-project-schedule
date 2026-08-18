@@ -1,7 +1,7 @@
 export const PROJECT_STATUSES = [
-  { key: "on_track", label: "On Track" },
-  { key: "middle_risk", label: "Middle Risk" },
   { key: "high_risk", label: "High Risk" },
+  { key: "middle_risk", label: "Middle Risk" },
+  { key: "on_track", label: "On Track" },
 ] as const;
 
 export type ProjectStatus = (typeof PROJECT_STATUSES)[number]["key"];
@@ -16,7 +16,7 @@ export const PROJECT_PHASES = [
   "PVT",
   "Pilot",
   "Ramp",
-  "Ship",
+  "OK2Ship",
 ] as const;
 
 export const HW_MILESTONES = [
@@ -105,6 +105,7 @@ export type ScheduleTablesData = Record<
 
 export interface ScheduleDashboardData {
   projects: string[];
+  roadmapProjects: string[];
   tables: ScheduleTablesData;
   canEdit: boolean;
   email: string | null;

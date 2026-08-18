@@ -124,7 +124,7 @@ function FilterSelect({
 
 /** 路由 → 左上角页面标题 */const PAGE_TITLES: Record<string, string> = {
   "/roadmap": "Product Portfolio Roadmap",
-  "/schedule": "Schedule",
+  "/schedule": "Schedule Status Overview",
   "/resource": "Resource",
   "/prototype": "Prototype",
   "/development": "Development",

@@ -12,7 +12,7 @@ import {
 
 export const dynamic = "force-dynamic";
 
-let dashboardCache: { projects: string[]; tables: ScheduleTablesData } | null = null;
+let dashboardCache: { projects: string[]; roadmapProjects: string[]; tables: ScheduleTablesData } | null = null;
 
 function emptyTables(): ScheduleTablesData {
   return Object.fromEntries(
@@ -41,12 +41,18 @@ export async function GET() {
       : dashboardCache?.tables ?? emptyTables();
     const session = sessionResult.status === "fulfilled" ? sessionResult.value : null;
     const projects = new Set<string>();
+    const roadmapProjects = new Set<string>();
     if (roadmapResult.status === "fulfilled") {
       for (const byMonth of Object.values(roadmapResult.value.cells)) {
         for (const project of Object.values(byMonth)) {
-          if (project.trim()) projects.add(project.trim());
+          if (project.trim()) {
+            projects.add(project.trim());
+            roadmapProjects.add(project.trim());
+          }
         }
       }
+    } else {
+      for (const project of dashboardCache?.roadmapProjects ?? []) roadmapProjects.add(project);
     }
     for (const table of Object.values(tables)) {
       for (const project of Object.keys(table)) projects.add(project);
@@ -56,7 +62,7 @@ export async function GET() {
     }
     const projectList = [...projects].sort();
     if (projectList.length > 0 || tablesResult.status === "fulfilled") {
-      dashboardCache = { projects: projectList, tables };
+      dashboardCache = { projects: projectList, roadmapProjects: [...roadmapProjects].sort(), tables };
     }
     const syncWarning = roadmapResult.status === "rejected" || tablesResult.status === "rejected"
       ? "Google Sheets connection is unstable. Showing the latest available data; edits will retry on save."
@@ -64,6 +70,7 @@ export async function GET() {
     return NextResponse.json(
       {
         projects: projectList,
+        roadmapProjects: [...roadmapProjects].sort(),
         tables,
         canEdit: session?.canEdit ?? false,
         email: session?.email ?? null,
