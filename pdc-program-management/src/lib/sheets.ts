@@ -7,6 +7,11 @@ import {
   sanitizeSheetTitle,
   type Dimension,
 } from "@/lib/constants";
+import {
+  SCHEDULE_TABLES,
+  type ScheduleSheetName,
+  type ScheduleTablesData,
+} from "@/lib/schedule-dashboard";
 
 /** 读写权限(服务账号密钥 + 表格共享) */
 const SCOPES = ["https://www.googleapis.com/auth/spreadsheets"];
@@ -383,6 +388,131 @@ export async function addRoadmapYear(
 }
 
 /* ============================ Schedule ============================ */
+
+function quotedSheetTitle(title: string): string {
+  return `'${title.replaceAll("'", "''")}'`;
+}
+
+function scheduleTableRecords(values: unknown[][]): Record<string, Record<string, string>> {
+  const header = (values[0] ?? []).map((value) => String(value ?? "").trim());
+  if (header[0] !== "Project") return {};
+
+  const records: Record<string, Record<string, string>> = {};
+  for (const row of values.slice(1)) {
+    const project = String(row[0] ?? "").trim();
+    if (!project) continue;
+    const record: Record<string, string> = {};
+    for (let col = 1; col < header.length; col++) {
+      if (!header[col]) continue;
+      record[header[col]] = String(row[col] ?? "").trim();
+    }
+    records[project] = record;
+  }
+  return records;
+}
+
+export async function readScheduleDashboardTables(
+  spreadsheetId: string = requireScheduleId(),
+): Promise<ScheduleTablesData> {
+  const names = Object.keys(SCHEDULE_TABLES) as ScheduleSheetName[];
+  const sheets = getSheets();
+  const response = await sheets.spreadsheets.values.batchGet({
+    spreadsheetId,
+    ranges: names.map(quotedSheetTitle),
+    valueRenderOption: "FORMATTED_VALUE",
+  });
+  const entries = names.map((name, index) => [
+    name,
+    scheduleTableRecords((response.data.valueRanges?.[index]?.values ?? []) as unknown[][]),
+  ] as const);
+  return Object.fromEntries(entries) as ScheduleTablesData;
+}
+
+async function ensureScheduleTableHeader(
+  sheetTitle: ScheduleSheetName,
+  spreadsheetId: string,
+): Promise<readonly string[]> {
+  const sheets = getSheets();
+  await ensureSheet(spreadsheetId, sheetTitle);
+  const expected = SCHEDULE_TABLES[sheetTitle];
+
+  const meta = await sheets.spreadsheets.get({
+    spreadsheetId,
+    fields: "sheets.properties(sheetId,title,gridProperties)",
+  });
+  const props = meta.data.sheets?.find((sheet) => sheet.properties?.title === sheetTitle)?.properties;
+  if (!props?.sheetId) throw new Error(`工作表不存在: ${sheetTitle}`);
+  const currentColumns = props.gridProperties?.columnCount ?? 0;
+  if (currentColumns < expected.length) {
+    await sheets.spreadsheets.batchUpdate({
+      spreadsheetId,
+      requestBody: {
+        requests: [{
+          updateSheetProperties: {
+            properties: {
+              sheetId: props.sheetId,
+              gridProperties: { columnCount: expected.length },
+            },
+            fields: "gridProperties.columnCount",
+          },
+        }],
+      },
+    });
+  }
+
+  const headerRes = await sheets.spreadsheets.values.get({
+    spreadsheetId,
+    range: `${quotedSheetTitle(sheetTitle)}!1:1`,
+  });
+  const current = (headerRes.data.values?.[0] ?? []).map((value) => String(value ?? "").trim());
+  const matches = expected.every((field, index) => current[index] === field);
+  if (!matches) {
+    await sheets.spreadsheets.values.update({
+      spreadsheetId,
+      range: `${quotedSheetTitle(sheetTitle)}!A1:${colToLetters(expected.length)}1`,
+      valueInputOption: "USER_ENTERED",
+      requestBody: { values: [[...expected]] },
+    });
+  }
+  return expected;
+}
+
+export async function setScheduleDashboardCell(
+  sheetTitle: ScheduleSheetName,
+  project: string,
+  field: string,
+  value: string,
+  spreadsheetId: string = requireScheduleId(),
+): Promise<void> {
+  const expected = await ensureScheduleTableHeader(sheetTitle, spreadsheetId);
+  const colIndex = expected.indexOf(field as never);
+  if (colIndex <= 0) throw new Error(`未知字段: ${sheetTitle} / ${field}`);
+
+  const sheets = getSheets();
+  const projectRes = await sheets.spreadsheets.values.get({
+    spreadsheetId,
+    range: `${quotedSheetTitle(sheetTitle)}!A2:A1000`,
+  });
+  const rows = projectRes.data.values ?? [];
+  const normalizedProject = project.trim();
+  let rowIndex = rows.findIndex((row) => String(row[0] ?? "").trim() === normalizedProject);
+  if (rowIndex === -1) {
+    rowIndex = rows.length;
+    await sheets.spreadsheets.values.update({
+      spreadsheetId,
+      range: `${quotedSheetTitle(sheetTitle)}!A${rowIndex + 2}`,
+      valueInputOption: "USER_ENTERED",
+      requestBody: { values: [[normalizedProject]] },
+    });
+  }
+
+  await sheets.spreadsheets.values.update({
+    spreadsheetId,
+    range: `${quotedSheetTitle(sheetTitle)}!${colToLetters(colIndex + 1)}${rowIndex + 2}`,
+    valueInputOption: "USER_ENTERED",
+    requestBody: { values: [[value]] },
+  });
+}
 
 /** 读取某项目的 Schedule;工作表不存在时返回 null(未录入) */
 export async function readSchedule(
