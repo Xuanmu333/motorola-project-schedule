@@ -115,6 +115,9 @@ export default function RoadmapPage() {
   const [editing, setEditing] = useState<{ price: string; month: string } | null>(null);
   const [draft, setDraft] = useState("");
   const [saving, setSaving] = useState(false);
+  // 暂存未保存的单元格修改:key = `${price}|${month}`,值 = 用户输入
+  const [pendingChanges, setPendingChanges] = useState<Record<string, string>>({});
+  const [savingAll, setSavingAll] = useState(false);
 
   // 添加行/列输入值
   const [addValue, setAddValue] = useState("");
@@ -320,6 +323,67 @@ export default function RoadmapPage() {
     await saveCell(price, month, "");
   }
 
+  // ── 暂存式编辑辅助:Enter/Blur 不保存,点 Done 才统一保存 ──
+  const cellKey = (price: string, month: string) => `${price}|${month}`;
+  const getPendingValue = (price: string, month: string): string | undefined =>
+    pendingChanges[cellKey(price, month)];
+  const hasPending = (price: string, month: string) =>
+    cellKey(price, month) in pendingChanges;
+
+  /** 暂存一个单元格的修改(onChange 时调用) */
+  function stageChange(price: string, month: string, value: string) {
+    setPendingChanges((prev) => ({ ...prev, [cellKey(price, month)]: value }));
+  }
+  /** 丢弃当前正在编辑单元格的暂存(Escape 时调用) */
+  function discardCurrentDraft() {
+    if (!editing) return;
+    setPendingChanges((prev) => {
+      const next = { ...prev };
+      delete next[cellKey(editing.price, editing.month)];
+      return next;
+    });
+  }
+
+  /** 点 Done:汇总确认后批量保存,然后退出编辑模式 */
+  async function handleDone() {
+    const entries = Object.entries(pendingChanges).map(([key, value]) => {
+      const [price, month] = key.split("|");
+      return { price, month, value };
+    });
+    if (entries.length === 0) {
+      setEditingMode(false);
+      return;
+    }
+    const summary = entries
+      .map((e) => `  ${e.price} @ ${e.month}: "${e.value || "(空)"}"`)
+      .join("\n");
+    if (!confirm(`确认保存以下 ${entries.length} 处修改?\n${summary}`)) return;
+    setSavingAll(true);
+    try {
+      for (const e of entries) {
+        const ok = await saveCell(e.price, e.month, e.value);
+        if (!ok) {
+          // 任一失败就停下,保留剩余 pending 以便用户继续处理
+          return;
+        }
+      }
+      setPendingChanges({});
+      setEditingMode(false);
+    } finally {
+      setSavingAll(false);
+    }
+  }
+
+  /** 点 Edit 切换:从编辑模式退出时,若有暂存先确认丢弃 */
+  function handleEditToggle() {
+    if (editingMode && Object.keys(pendingChanges).length > 0) {
+      const n = Object.keys(pendingChanges).length;
+      if (!confirm(`有 ${n} 处未保存的修改,确定丢弃?`)) return;
+      setPendingChanges({});
+    }
+    setEditingMode(!editingMode);
+  }
+
   /** 重新拉取数据(添加 Price/年份后与 Sheets 保持一致) */
   async function reloadData() {
     setLoading(true);
@@ -502,9 +566,12 @@ export default function RoadmapPage() {
                 </td>
                 {months.map((month) => {
                   const value = data?.cells[price]?.[month] ?? "";
+                  // 暂存模式下,有未保存的修改时优先显示暂存值
+                  const displayValue = getPendingValue(price, month) ?? value;
+                  const isPending = hasPending(price, month);
                   const isEditing =
                     editing?.price === price && editing?.month === month;
-                  const meta = value ? getMeta(value) : null;
+                  const meta = displayValue ? getMeta(displayValue) : null;
                   const visible = meta ? matchesFilter(meta) : true;
                   const dotColor = meta
                     ? FAMILY_DOT_COLORS[meta.productFamily]
@@ -522,7 +589,8 @@ export default function RoadmapPage() {
                       onClick={() => {
                         if (!canEdit || !editingMode) return;
                         setEditing({ price, month });
-                        setDraft(value);
+                        // 进入编辑时,优先用暂存值,没有再读原值
+                        setDraft(getPendingValue(price, month) ?? value);
                       }}
                     >
                       {isEditing ? (
@@ -530,30 +598,26 @@ export default function RoadmapPage() {
                           autoFocus
                           value={draft}
                           disabled={saving}
-                          onChange={(e) => setDraft(e.target.value)}
-                          onKeyDown={async (e) => {
-                            if (e.key === "Enter") {
-                              if (draft.trim() === value) {
-                                setEditing(null);
-                                return;
-                              }
-                              if (
-                                !confirm(
-                                  `确认将 "${draft}" 保存到 ${price} @ ${month}?`,
-                                )
-                              )
-                                return;
-                              const ok = await saveCell(price, month, draft);
-                              if (ok) setEditing(null);
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            setDraft(v);
+                            stageChange(price, month, v);
+                          }}
+                          onKeyDown={(e) => {
+                            // Enter: 关闭输入框(保留暂存),不再触发保存
+                            if (e.key === "Enter") setEditing(null);
+                            // Escape: 关闭并丢弃这个 cell 的暂存
+                            if (e.key === "Escape") {
+                              discardCurrentDraft();
+                              setEditing(null);
                             }
-                            if (e.key === "Escape") setEditing(null);
                           }}
                           onBlur={() => setEditing(null)}
                           className="w-28 rounded-lg border border-[#2563EB]/50 bg-white px-2 py-1 text-center text-[12px] shadow-[0_0_0_3px_rgba(37,99,235,0.10)] outline-none"
                         />
                       ) : (
                         <div className="group/cell relative flex items-center justify-center">
-                          {value ? (
+                          {displayValue ? (
                             visible ? (
                               <span
                                 className="rd-pill"
@@ -569,7 +633,7 @@ export default function RoadmapPage() {
                                   e.stopPropagation();
                                   // 编辑模式:点击进单元格编辑;只读模式:点击打开详情卡片
                                   if (canEdit && editingMode) return;
-                                  openDetail(value);
+                                  openDetail(displayValue);
                                 }}
                               >
                                 <span
@@ -578,19 +642,27 @@ export default function RoadmapPage() {
                                     dotColor ? { backgroundColor: dotColor } : undefined
                                   }
                                 />
-                                <span className="truncate">{value}</span>
+                                <span className="truncate">{displayValue}</span>
                               </span>
                             ) : (
                               <span className="text-[#E5E7EB]">·</span>
                             )
                           ) : null}
+                          {/* 暂存未保存标识(右上角小黄点) */}
+                          {isPending && !isEditing && (
+                            <span
+                              className="pointer-events-none absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-amber-500 ring-1 ring-white"
+                              title="有未保存的修改,点击 Done 统一保存"
+                            />
+                          )}
                           {canEdit && editingMode && value && visible && (
                             <button
                               onClick={(e) => {
                                 e.stopPropagation();
-                                deleteCell(price, month);
+                                // 编辑模式下:X 改为暂存空值(不立即保存),点 Done 时统一写
+                                stageChange(price, month, "");
                               }}
-                              title="删除此格数据"
+                              title="删除此格数据(暂存,点 Done 时生效)"
                               className="absolute -right-1 top-1/2 hidden h-4 w-4 -translate-y-1/2 items-center justify-center rounded-full bg-[#EF4444] text-[10px] leading-none text-white shadow-sm group-hover/cell:flex"
                             >
                               ×
@@ -655,6 +727,28 @@ export default function RoadmapPage() {
       {/* 右下角悬浮按钮组 */}
       {canEdit && (
         <div className="fixed bottom-7 right-7 z-50 flex items-center gap-2">
+          {/* 暂存计数(只在有未保存修改时显示) */}
+          {editingMode && Object.keys(pendingChanges).length > 0 && (
+            <span
+              className="flex h-9 items-center rounded-full bg-amber-100 px-3 text-[12px] font-semibold text-amber-800 shadow-[0_8px_24px_-8px_rgba(217,119,6,0.45)]"
+              title="未保存的暂存修改,点 Done 一次性写入 Sheets"
+            >
+              {Object.keys(pendingChanges).length} 处未保存
+            </span>
+          )}
+          {editingMode && Object.keys(pendingChanges).length > 0 && (
+            <button
+              onClick={() => {
+                if (confirm(`丢弃 ${Object.keys(pendingChanges).length} 处未保存的修改?`)) {
+                  setPendingChanges({});
+                }
+              }}
+              className="flex h-9 items-center rounded-full bg-white px-3 text-[12px] font-semibold text-[#6B7280] shadow-[0_8px_24px_-8px_rgba(15,23,42,0.18)] transition-colors hover:bg-black/5"
+              title="丢弃所有暂存修改"
+            >
+              取消
+            </button>
+          )}
           {editingMode && (
             <>
               <button
@@ -678,9 +772,17 @@ export default function RoadmapPage() {
             </>
           )}
           <button
-            onClick={() => setEditingMode(!editingMode)}
-            title={editingMode ? "完成编辑" : "进入编辑模式"}
-            className={`flex h-12 items-center gap-2 rounded-full px-6 text-[14px] font-semibold text-white shadow-[0_12px_30px_-8px_rgba(15,23,42,0.35)] transition-all duration-200 hover:-translate-y-0.5 ${
+            onClick={() => {
+              if (editingMode) {
+                // Done: 有暂存则批量保存后退出,无暂存直接退出
+                void handleDone();
+              } else {
+                setEditingMode(true);
+              }
+            }}
+            disabled={savingAll}
+            title={editingMode ? "完成编辑(批量保存所有暂存修改)" : "进入编辑模式"}
+            className={`flex h-12 items-center gap-2 rounded-full px-6 text-[14px] font-semibold text-white shadow-[0_12px_30px_-8px_rgba(15,23,42,0.35)] transition-all duration-200 hover:-translate-y-0.5 disabled:opacity-60 ${
               editingMode
                 ? "bg-[#0B1220] hover:bg-[#1F2937]"
                 : "bg-[#2563EB] hover:bg-[#1d4ed8]"
@@ -703,7 +805,11 @@ export default function RoadmapPage() {
                 <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
               )}
             </svg>
-            {editingMode ? "Done" : "Edit"}
+            {editingMode
+              ? (Object.keys(pendingChanges).length > 0
+                  ? `Done (${Object.keys(pendingChanges).length})`
+                  : "Done")
+              : "Edit"}
           </button>
         </div>
       )}

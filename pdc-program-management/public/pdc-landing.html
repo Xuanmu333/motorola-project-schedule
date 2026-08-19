@@ -43,13 +43,13 @@
   .video-stage {
     position: fixed;
     top: 0; right: 0;
-    width: 50%;                 /* 未登录:视频区右半屏,文字不延伸到其上 */
+    width: 64%;                 /* 登录前/后都是 64%,右侧视频区,边界位置统一 */
     height: 100%;
     overflow: hidden;
     z-index: 0;
     pointer-events: none;
   }
-  /* 登录后:视频保留,恢复右侧 64% 布局(卡片覆盖在视频上层) */
+  /* 登录后:保持 64% 一致 */
   .logged-in .video-stage {
     width: 64%;
   }
@@ -250,16 +250,15 @@
     margin-top: 44px;
   }
   .actions .btn {
-    flex: 1 1 0;
+    flex: 0 0 280px;
     text-align: center;
   }
   .actions form {
-    flex: 1 1 0;
-    display: flex;
-    min-width: 0;
+    flex: 0 0 280px;
   }
   .actions form .btn {
     width: 100%;
+    display: block;
   }
   .btn {
     font-family: var(--font);
@@ -290,6 +289,49 @@
     border: 1px solid var(--ink);
   }
   .btn-secondary:hover { background: #F7FAFF; }
+
+  /* ============================================================
+     登录权限提示(内嵌,不出首页,不弹 alert)
+     ============================================================ */
+  .login-notice {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    margin-top: 22px;
+    max-width: 480px;
+    padding: 14px 18px;
+    border-radius: 12px;
+    background: rgba(254, 243, 199, .85);
+    border: 1px solid rgba(217, 119, 6, .35);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+  }
+  .login-notice[hidden] { display: none; }
+  .login-notice__icon {
+    flex: 0 0 auto;
+    width: 22px; height: 22px;
+    display: grid; place-items: center;
+    border-radius: 50%;
+    background: #D97706;
+    color: #fff;
+    font-size: 13px;
+    font-weight: 700;
+    font-family: var(--font);
+  }
+  .login-notice__text {
+    color: #78350F;
+    font-size: 13.5px;
+    line-height: 1.55;
+    font-weight: 500;
+    font-family: var(--font);
+  }
+  .login-notice__text code {
+    font-family: "SF Mono", Consolas, monospace;
+    font-size: 12.5px;
+    padding: 1px 6px;
+    background: rgba(120, 53, 15, .12);
+    border-radius: 4px;
+  }
 
   /* ============================================================
 
@@ -427,6 +469,12 @@
           </form>
           <a href="#" class="btn btn-secondary" id="btn-request">Request Access</a>
         </div>
+
+        <!-- 登录错误/权限提示(默认隐藏,JS 根据 URL ?error= 显示) -->
+        <div id="login-notice" class="login-notice fade-up" hidden role="alert" aria-live="polite">
+          <span class="login-notice__icon" aria-hidden="true">!</span>
+          <span class="login-notice__text" id="login-notice-text"></span>
+        </div>
       </div>
     </main>
 
@@ -464,6 +512,29 @@
      CSRF 预取, 登录状态(登录门控), modal.
      ──────────────────────────────────────────────── */
   (function () {
+    // 登录错误/权限提示(从 URL 参数 ?error= 读,不跳走,内嵌在首页)
+    (function handleLoginNotice() {
+      var p = new URLSearchParams(window.location.search);
+      var err = p.get('error');
+      if (!err) return;
+      var email = p.get('email') || '';
+      var box = document.getElementById('login-notice');
+      var txt = document.getElementById('login-notice-text');
+      if (!box || !txt) return;
+      var messages = {
+        'AccessDenied': '账号 <code>' + (email || '?') + '</code> 暂无登录权限,请等待管理员在 Access Requests 表中审批后再试。',
+        'NoEmail': '无法从 Google 账号获取邮箱地址,请换一个 Google 账号重试。',
+        'Configuration': '服务端配置异常,请联系管理员 (code: Configuration)。',
+        'MissingCSRF': '会话已过期,请重新点击 Login 按钮 (code: MissingCSRF)。',
+        'Default': '登录失败 (code: ' + err + ')。请稍后重试。',
+      };
+      txt.innerHTML = messages[err] || messages.Default;
+      box.hidden = false;
+      // 清掉 URL 参数,避免刷新页面再次触发
+      try { window.history.replaceState({}, '', window.location.pathname); } catch (_) {}
+    })();
+
+
     // NextAuth v5:登录表单需要 CSRF token(页面加载时预取)
     var csrfInp = document.querySelector('#login-form input[name="csrfToken"]');
     if (csrfInp) {

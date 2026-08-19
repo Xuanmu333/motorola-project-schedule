@@ -203,12 +203,42 @@ async function locateRoadmapCell(
   }
 
   // 定位行:数据区(行3+)中价格匹配;不存在则追加行
+  // 关键:必须用 UNFORMATTED_VALUE,否则 4 位数带千分位逗号的 price 会以 "1,599" 字符串返回,
+  // 跟前端传来的 number 1599 永远不匹配,导致重复创建行。
   const data = await sheets.spreadsheets.values.get({
     spreadsheetId,
     range: `${sheetTitle}!A3:A500`,
+    valueRenderOption: "UNFORMATTED_VALUE",
   });
   const dataRows = data.data.values ?? [];
-  let row = dataRows.findIndex((r) => r[0]?.trim() === price);
+  // 比较前再 strip 一遍逗号做兜底(防止某些历史 cell 被存成 "1,599" 文本)
+  const norm = (v: unknown) => String(v ?? "").replace(/,/g, "").trim();
+  let row = dataRows.findIndex((r) => norm(r[0]) === norm(price));
+  // DEBUG: 临时日志,看 locateRoadmapCell 实际行为
+  console.log(`[locateRoadmapCell] price="${price}" dataRows.length=${dataRows.length} matchedRow=${row}`);
+  // 打印前 5 行 + 末尾 5 行 + 包含 "1599" 的所有行
+  const first5 = dataRows.slice(0, 5).map((r, i) => `[${i + 3}]${typeof r[0]}=${JSON.stringify(r[0])}`).join(" ");
+  const last5 = dataRows.slice(-5).map((r, i) => `[${dataRows.length - 5 + i + 3}]${typeof r[0]}=${JSON.stringify(r[0])}`).join(" ");
+  const matches1599 = dataRows.map((r, i) => ({ idx: i + 3, val: String(r[0] ?? "").trim() })).filter(x => x.val === "1599");
+  console.log(`[locateRoadmapCell] 前 5: ${first5}`);
+  console.log(`[locateRoadmapCell] 末 5: ${last5}`);
+  console.log(`[locateRoadmapCell] dataRows 中含 1599 的: ${JSON.stringify(matches1599)}`);
+  if (row === -1) {
+    // 二次确认:整表 A 列扫一遍(防止原 price 在 >500 行)
+    const fullData = await sheets.spreadsheets.values.get({
+      spreadsheetId,
+      range: `${sheetTitle}!A:A`,
+      valueRenderOption: "UNFORMATTED_VALUE",
+    });
+    const fullRows = fullData.data.values ?? [];
+    const fullMatch = fullRows.findIndex((r) => norm(r[0]) === norm(price));
+    const full1599 = fullRows.map((r, i) => ({ idx: i + 1, val: norm(r[0]) })).filter(x => x.val === norm(price));
+    console.log(`[locateRoadmapCell] 全表 A:A 扫描 matchedRow=${fullMatch} (fullRows.length=${fullRows.length})`);
+    console.log(`[locateRoadmapCell] 全表含 ${price}: ${JSON.stringify(full1599)}`);
+    if (fullMatch !== -1) {
+      row = fullMatch;
+    }
+  }
   if (row === -1) {
     const lastRow = dataRows.length + 3;
     await sheets.spreadsheets.values.update({
@@ -259,10 +289,12 @@ export async function addRoadmapPrice(
     range: `${sheetTitle}!A3:A500`,
     valueRenderOption: "UNFORMATTED_VALUE",
   });
+  // 比较前 strip 逗号,跟 locateRoadmapCell 保持一致(防止 1,599 跟 1599 漏匹配)
+  const norm = (v: unknown) => String(v ?? "").replace(/,/g, "").trim();
   const existing = (res.data.values ?? [])
-    .map((r) => String(r[0] ?? "").trim())
+    .map((r) => norm(r[0]))
     .filter(Boolean);
-  if (existing.includes(name)) throw new Error(`价格 ${name} 已存在,不能重复添加`);
+  if (existing.includes(norm(name))) throw new Error(`价格 ${name} 已存在,不能重复添加`);
 
   const num = Number(name);
   const isNum = Number.isFinite(num);
