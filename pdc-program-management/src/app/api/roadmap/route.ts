@@ -8,12 +8,14 @@ import {
   readRoadmap,
   setRoadmapCell,
 } from "@/lib/sheets";
-import { requireEditor } from "@/lib/auth-guard";
+import { requireEditor, requireViewer } from "@/lib/auth-guard";
 
 export const dynamic = "force-dynamic";
 
 /** GET /api/roadmap — 读取 Roadmap 全表 + 对照元数据 + Onepage 筛选选项与项目元数据 */
 export async function GET() {
+  const guard = await requireViewer("roadmap");
+  if (!guard.ok) return guard.response;
   try {
     const [data, projects, filterOptions, onepageProjects] = await Promise.all([
       readRoadmap(),
@@ -48,7 +50,7 @@ export async function GET() {
  *  - { action: "addYear", year } 新增年份(自动生成 12 个月份列)
  */
 export async function POST(req: Request) {
-  const guard = await requireEditor();
+  const guard = await requireEditor("roadmap");
   if (!guard.ok) return guard.response;
 
   let body: {
@@ -122,7 +124,7 @@ export async function POST(req: Request) {
 
 /** DELETE /api/roadmap?price=&month= — 删除单元格数据(清空 Sheets 对应格) */
 export async function DELETE(req: Request) {
-  const guard = await requireEditor();
+  const guard = await requireEditor("roadmap");
   if (!guard.ok) return guard.response;
 
   const url = new URL(req.url);

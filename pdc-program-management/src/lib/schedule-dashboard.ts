@@ -86,7 +86,7 @@ export const ISSUE_FIELDS = {
 } as const;
 
 export const SCHEDULE_TABLES = {
-  "HW Schedule": ["Project", "Status", "Phase", ...HW_MILESTONES],
+  "HW Schedule": ["Project", "Status", "Phase", ...HW_MILESTONES, "Owner"],
   "SW Schedule": ["Project", ...SW_MILESTONES],
   "Camera Schedule": ["Project", ...CAMERA_MILESTONES],
   "HW Heatmap": ["Project", ...HW_HEATMAP_FIELDS],
@@ -106,6 +106,7 @@ export type ScheduleTablesData = Record<
 export interface ScheduleDashboardData {
   projects: string[];
   roadmapProjects: string[];
+  projectMeta: Record<string, { designTeam: string; productFamily: string }>;
   tables: ScheduleTablesData;
   canEdit: boolean;
   email: string | null;

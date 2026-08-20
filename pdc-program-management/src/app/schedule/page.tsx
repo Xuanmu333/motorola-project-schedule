@@ -3,6 +3,10 @@
 import { useEffect, useMemo, useState, type DragEvent } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
+  CheckCircle,
+  Warning,
+} from "@phosphor-icons/react";
+import {
   CAMERA_HEATMAP_GROUPS,
   ISSUE_FIELDS,
   PROJECT_PHASES,
@@ -16,6 +20,11 @@ type Workspace = "overview" | "schedules" | "heatmaps" | "briefs";
 type ScheduleSheet = "HW Schedule" | "SW Schedule" | "Camera Schedule";
 type HeatmapSheet = "HW Heatmap" | "SW Heatmap" | "Camera Heatmap";
 type IssueSheet = keyof typeof ISSUE_FIELDS;
+type ProjectStatusValue = "" | "on_track" | "middle_risk" | "high_risk";
+
+const PROJECT_DRAG_TYPE = "application/x-pdc-project";
+const STATUS_DRAG_TYPE = "application/x-pdc-status";
+const NOT_STARTED_DRAG_VALUE = "__not_started__";
 
 const RISK_STYLE: Record<RiskLevel, { label: string; color: string; tint: string }> = {
   low: { label: "Low risk", color: "#28A96B", tint: "#EAF8F0" },
@@ -31,7 +40,7 @@ const REFERENCE_LINKS: Record<string, string> = {
 };
 
 const workspaceItems: { key: Workspace; label: string; description: string }[] = [
-  { key: "overview", label: "Summary", description: "Project stage" },
+  { key: "overview", label: "Overview", description: "Projects in development" },
 ];
 
 const projectWorkspaceItems: { key: Exclude<Workspace, "overview">; label: string }[] = [
@@ -39,6 +48,32 @@ const projectWorkspaceItems: { key: Exclude<Workspace, "overview">; label: strin
   { key: "heatmaps", label: "Heatmaps" },
   { key: "briefs", label: "Executive Briefs" },
 ];
+
+const HEALTH_ITEMS = [
+  { label: "On Track", status: "on_track", stat: "onTrack", icon: CheckCircle, color: "#1FA76A", tint: "#E5F7EE" },
+  { label: "Middle Risk", status: "middle_risk", stat: "middleRisk", icon: Warning, color: "#E5A12B", tint: "#FFF3D9" },
+  { label: "High Risk", status: "high_risk", stat: "highRisk", icon: Warning, color: "#E54865", tint: "#FFE8EE" },
+  { label: "Not Started", status: "", stat: "notStarted", icon: CheckCircle, color: "#748196", tint: "#F0F3F6" },
+] as const;
+
+const PROJECT_STATUS_STYLE: Record<ProjectStatusValue, { color: string; tint: string; border: string }> = {
+  "": { color: "#748196", tint: "#FFFFFF", border: "rgba(15,23,42,0.055)" },
+  on_track: { color: "#1FA76A", tint: "#F0FAF5", border: "rgba(31,167,106,0.28)" },
+  middle_risk: { color: "#D99216", tint: "#FFF8E8", border: "rgba(229,161,43,0.34)" },
+  high_risk: { color: "#E54865", tint: "#FFF1F4", border: "rgba(229,72,101,0.34)" },
+};
+
+function fuzzyProjectMatch(project: string, query: string): boolean {
+  const normalizedProject = project.toLowerCase();
+  const normalizedQuery = query.trim().toLowerCase();
+  if (!normalizedQuery || normalizedProject.includes(normalizedQuery)) return true;
+  let queryIndex = 0;
+  for (const character of normalizedProject) {
+    if (character === normalizedQuery[queryIndex]) queryIndex += 1;
+    if (queryIndex === normalizedQuery.length) return true;
+  }
+  return false;
+}
 
 function SectionHeading({ eyebrow, title, copy }: { eyebrow: string; title: string; copy?: string }) {
   return (
@@ -56,6 +91,7 @@ function ProjectPill({ project, canEdit, onStart, onOpen }: { project: string; c
       draggable={canEdit}
       onDragStart={(event) => {
         event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.setData(PROJECT_DRAG_TYPE, project);
         event.dataTransfer.setData("text/plain", project);
         onStart(project);
       }}
@@ -68,6 +104,69 @@ function ProjectPill({ project, canEdit, onStart, onOpen }: { project: string; c
       className={`group flex items-center justify-between gap-3 rounded-xl border border-black/[0.07] bg-white px-3 py-2.5 text-[12.5px] font-medium text-[#26344E] shadow-[0_6px_16px_-14px_rgba(11,18,32,0.45)] transition-transform hover:-translate-y-px ${canEdit ? "cursor-grab active:cursor-grabbing" : "cursor-pointer"}`}
     >
       <span className="truncate">{project}</span>
+    </div>
+  );
+}
+
+function StageProjectCard({
+  project,
+  productFamily,
+  owner,
+  status,
+  canEdit,
+  onStart,
+  onOpen,
+  onStatusDrop,
+}: {
+  project: string;
+  productFamily?: string;
+  owner?: string;
+  status: ProjectStatusValue;
+  canEdit: boolean;
+  onStart: (project: string) => void;
+  onOpen: (project: string) => void;
+  onStatusDrop: (project: string, status: ProjectStatusValue) => void;
+}) {
+  const statusStyle = PROJECT_STATUS_STYLE[status] ?? PROJECT_STATUS_STYLE[""];
+  return (
+    <div
+      draggable={canEdit}
+      onDragStart={(event) => {
+        event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.setData(PROJECT_DRAG_TYPE, project);
+        event.dataTransfer.setData("text/plain", project);
+        onStart(project);
+      }}
+      onDragOver={(event) => {
+        if (!canEdit || !event.dataTransfer.types.includes(STATUS_DRAG_TYPE)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        event.dataTransfer.dropEffect = "copy";
+      }}
+      onDrop={(event) => {
+        const rawStatus = event.dataTransfer.getData(STATUS_DRAG_TYPE);
+        if (!rawStatus) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const nextStatus = rawStatus === NOT_STARTED_DRAG_VALUE ? "" : rawStatus as ProjectStatusValue;
+        onStatusDrop(project, nextStatus);
+      }}
+      onClick={() => onOpen(project)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") onOpen(project);
+      }}
+      role="button"
+      tabIndex={0}
+      className="rounded-[13px] border px-3 py-3 text-left shadow-[0_9px_24px_-16px_rgba(15,23,42,0.42)] outline-none transition-[transform,box-shadow,background-color,border-color] hover:-translate-y-0.5 hover:shadow-[0_13px_28px_-15px_rgba(15,23,42,0.48)] active:scale-[0.985] focus-visible:ring-2 focus-visible:ring-[#0066FF]/25"
+      style={{ backgroundColor: statusStyle.tint, borderColor: statusStyle.border }}
+    >
+      <p className="truncate text-[11px] font-semibold tracking-[-0.01em] text-[#273247]">{project}</p>
+      <p className="mt-1.5 truncate text-[9.5px] font-medium text-[#778397]">
+        {productFamily || "Uncategorized"}
+      </p>
+      <p className="mt-1.5 truncate text-[9.5px] text-[#8792A5]">
+        Owner&nbsp;&nbsp; <span className="font-medium text-[#4B5870]">{owner || "Not assigned"}</span>
+      </p>
     </div>
   );
 }
@@ -129,11 +228,14 @@ export default function SchedulePage() {
   const [heatmapSheet, setHeatmapSheet] = useState<HeatmapSheet>("HW Heatmap");
   const [issueSheet, setIssueSheet] = useState<IssueSheet>("HW Issues");
   const [draggedProject, setDraggedProject] = useState<string | null>(null);
+  const [draggedStatus, setDraggedStatus] = useState<ProjectStatusValue | null>(null);
   const [draggedRisk, setDraggedRisk] = useState<RiskLevel | null>(null);
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [projectDockOpen, setProjectDockOpen] = useState(false);
+  const [projectQuery, setProjectQuery] = useState("");
+  const [projectPickerOpen, setProjectPickerOpen] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -160,23 +262,24 @@ export default function SchedulePage() {
   }, []);
 
   const canEdit = payload?.canEdit ?? false;
-  const projects = payload?.projects ?? [];
-  const roadmapProjects = payload?.roadmapProjects ?? [];
+  const roadmapProjects = useMemo(() => payload?.roadmapProjects ?? [], [payload?.roadmapProjects]);
 
   const phaseGroups = useMemo(() => {
     const groups = Object.fromEntries(PROJECT_PHASES.map((phase) => [phase, [] as string[]])) as Record<
       (typeof PROJECT_PHASES)[number],
       string[]
     >;
-    for (const project of projects) {
-      const raw = payload?.tables["HW Schedule"][project]?.Phase ?? "";
+    for (const project of roadmapProjects) {
+      const schedule = payload?.tables["HW Schedule"][project];
+      if (isAtLeastNinetyDaysAfterOk2Ship(schedule?.OK2Ship ?? "")) continue;
+      const raw = schedule?.Phase ?? "";
       const phase = raw === "Ship" ? "OK2Ship" : raw;
       if ((PROJECT_PHASES as readonly string[]).includes(phase)) {
         groups[phase as (typeof PROJECT_PHASES)[number]].push(project);
       }
     }
     return groups;
-  }, [payload, projects]);
+  }, [payload, roadmapProjects]);
 
   const availableProjects = useMemo(() => {
     return roadmapProjects.filter((project) => {
@@ -187,6 +290,28 @@ export default function SchedulePage() {
       return !retired && !assignedPhase;
     });
   }, [payload, roadmapProjects]);
+
+  const assignedProjects = useMemo(
+    () => PROJECT_PHASES.flatMap((phase) => phaseGroups[phase]),
+    [phaseGroups],
+  );
+
+  const healthStats = useMemo(() => {
+    const status = { onTrack: 0, middleRisk: 0, highRisk: 0, notStarted: 0 };
+    for (const project of assignedProjects) {
+      const value = payload?.tables["HW Schedule"][project]?.Status;
+      if (value === "on_track") status.onTrack += 1;
+      else if (value === "middle_risk") status.middleRisk += 1;
+      else if (value === "high_risk") status.highRisk += 1;
+      else status.notStarted += 1;
+    }
+    return status;
+  }, [assignedProjects, payload]);
+
+  const filteredProjects = useMemo(
+    () => roadmapProjects.filter((project) => fuzzyProjectMatch(project, projectQuery)).slice(0, 10),
+    [projectQuery, roadmapProjects],
+  );
 
   function setLocalCell(sheet: ScheduleSheetName, project: string, field: string, value: string) {
     setPayload((current) => {
@@ -234,8 +359,19 @@ export default function SchedulePage() {
     if (canEdit) event.preventDefault();
   }
 
+  function dropProjectIntoPhase(event: DragEvent<HTMLElement>, phase: (typeof PROJECT_PHASES)[number]) {
+    event.preventDefault();
+    const project = event.dataTransfer.getData(PROJECT_DRAG_TYPE)
+      || event.dataTransfer.getData("text/plain")
+      || draggedProject;
+    if (project) saveCell("HW Schedule", project, "Phase", phase);
+    setDraggedProject(null);
+  }
+
   function openProject(project: string) {
     setSelectedProject(project);
+    setProjectQuery(project);
+    setProjectPickerOpen(false);
     setWorkspace("schedules");
     setProjectDockOpen(false);
   }
@@ -257,13 +393,18 @@ export default function SchedulePage() {
         animate={{ opacity: 1 }}
         className="min-h-0 w-full flex-1 overflow-hidden rounded-2xl bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03),0_16px_48px_-20px_rgba(15,23,42,0.10)]"
       >
-        <div className="flex gap-1 overflow-x-auto border-b border-black/[0.06] px-4 pt-3 sm:px-6 lg:px-8">
+        <div className="relative z-20 flex gap-1 overflow-visible border-b border-black/[0.06] px-4 pt-3 sm:px-6 lg:px-8">
           {workspaceItems.map((item) => (
             <button
               key={item.key}
               type="button"
-              onClick={() => setWorkspace(item.key)}
-              className={`relative min-w-[165px] px-4 pb-4 pt-2 text-left transition-colors ${workspace === item.key ? "text-[#0B1220]" : "text-[#8794AA] hover:text-[#3D4A63]"}`}
+              onClick={() => {
+                setWorkspace(item.key);
+                setSelectedProject("");
+                setProjectQuery("");
+                setProjectPickerOpen(false);
+              }}
+              className={`relative min-w-[165px] px-4 pb-4 pt-2 text-left outline-none transition-colors ${workspace === item.key ? "text-[#0B1220]" : "text-[#8794AA] hover:text-[#3D4A63]"}`}
             >
               <span className="block text-[13px] font-semibold">{item.label}</span>
               {item.description && <span className="mt-0.5 block text-[10px]">{item.description}</span>}
@@ -272,18 +413,113 @@ export default function SchedulePage() {
               )}
             </button>
           ))}
-          {selectedProject && (
-            <button
-              type="button"
-              onClick={() => setWorkspace(workspace === "overview" ? "schedules" : workspace)}
-              className={`relative min-w-[165px] px-4 pb-4 pt-2 text-left transition-colors ${workspace !== "overview" ? "text-[#0B1220]" : "text-[#8794AA] hover:text-[#3D4A63]"}`}
-            >
-              <span className="block truncate text-[13px] font-semibold">{selectedProject}</span>
-              <span className="mt-0.5 block text-[10px]">Project workspace</span>
-              {workspace !== "overview" && (
-                <motion.span layoutId="workspace-active" className="absolute inset-x-3 bottom-0 h-0.5 rounded-full bg-[#0066FF]" />
-              )}
-            </button>
+          <button
+            type="button"
+            onClick={() => setWorkspace(workspace === "overview" ? "schedules" : workspace)}
+            className={`relative min-w-[165px] px-4 pb-4 pt-2 text-left outline-none transition-colors ${workspace !== "overview" ? "text-[#0B1220]" : "text-[#8794AA] hover:text-[#3D4A63]"}`}
+          >
+            <span className="block truncate text-[13px] font-semibold">
+              {selectedProject || "Project workspace"}
+            </span>
+            {selectedProject && <span className="mt-0.5 block text-[10px]">Project workspace</span>}
+            {workspace !== "overview" && (
+              <motion.span layoutId="workspace-active" className="absolute inset-x-3 bottom-0 h-0.5 rounded-full bg-[#0066FF]" />
+            )}
+          </button>
+          {workspace === "overview" && (
+            <div className="ml-auto flex h-[48px] shrink-0 items-center gap-1 self-start rounded-xl border border-black/[0.055] bg-[#FBFCFE] px-2 shadow-[0_8px_22px_-20px_rgba(15,23,42,0.35)]">
+              <span className="whitespace-nowrap px-2 text-[10px] font-semibold text-[#354158]">Health Summary</span>
+              {HEALTH_ITEMS.map((item) => {
+                const HealthIcon = item.icon;
+                const active = draggedStatus === item.status;
+                return (
+                  <div
+                    key={item.label}
+                    draggable={canEdit}
+                    title={canEdit ? `Drag ${item.label} onto a project` : item.label}
+                    onDragStart={(event) => {
+                      event.dataTransfer.effectAllowed = "copy";
+                      event.dataTransfer.setData(
+                        STATUS_DRAG_TYPE,
+                        item.status || NOT_STARTED_DRAG_VALUE,
+                      );
+                      setDraggedStatus(item.status);
+                    }}
+                    onDragEnd={() => setDraggedStatus(null)}
+                    className={`flex h-9 items-center gap-2 rounded-lg px-2 transition-[background-color,transform,box-shadow] ${
+                      canEdit ? "cursor-grab active:cursor-grabbing" : "cursor-default"
+                    } ${active ? "scale-[1.03] bg-white shadow-sm" : "hover:bg-white/85"}`}
+                  >
+                    <span
+                      className="grid h-7 w-7 shrink-0 place-items-center rounded-full"
+                      style={{ backgroundColor: item.tint, color: item.color }}
+                    >
+                      <HealthIcon size={16} weight="regular" aria-hidden="true" />
+                    </span>
+                    <span className="min-w-[52px]">
+                      <span className="block text-[12px] font-semibold leading-3 tabular-nums text-[#172033]">
+                        {healthStats[item.stat]}
+                      </span>
+                      <span className="mt-1 block whitespace-nowrap text-[8.5px] leading-none text-[#748196]">
+                        {item.label}
+                      </span>
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {workspace !== "overview" && !selectedProject && (
+            <div className="relative ml-auto h-[48px] w-[280px] shrink-0 self-start">
+              <label className="sr-only" htmlFor="project-workspace-picker">Select project</label>
+              <input
+                id="project-workspace-picker"
+                type="search"
+                value={projectQuery}
+                onFocus={() => setProjectPickerOpen(true)}
+                onChange={(event) => {
+                  setProjectQuery(event.target.value);
+                  setProjectPickerOpen(true);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && filteredProjects[0]) openProject(filteredProjects[0]);
+                  if (event.key === "Escape") setProjectPickerOpen(false);
+                }}
+                placeholder="Search project"
+                autoComplete="off"
+                className="h-10 w-full rounded-xl border border-black/[0.09] bg-[#FBFCFE] px-3.5 text-[12px] text-[#26344E] shadow-[0_8px_22px_-20px_rgba(15,23,42,0.4)] outline-none transition-colors placeholder:text-[#9AA6B8] focus:border-[#0066FF]/40 focus:bg-white"
+              />
+              <AnimatePresence>
+                {projectPickerOpen && (
+                  <motion.div
+                    initial={{ opacity: 0, y: -4, scale: 0.98 }}
+                    animate={{ opacity: 1, y: 4, scale: 1 }}
+                    exit={{ opacity: 0, y: -2, scale: 0.98 }}
+                    transition={{ duration: 0.14 }}
+                    className="absolute left-0 right-0 top-10 z-50 max-h-[310px] overflow-y-auto rounded-xl border border-black/[0.08] bg-white p-1.5 shadow-[0_18px_50px_-20px_rgba(15,23,42,0.34)]"
+                  >
+                    {filteredProjects.length > 0 ? (
+                      filteredProjects.map((project) => (
+                        <button
+                          key={project}
+                          type="button"
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={() => openProject(project)}
+                          className="flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-left text-[12px] font-medium text-[#26344E] transition-colors hover:bg-[#F2F6FC] focus-visible:bg-[#F2F6FC] focus-visible:outline-none"
+                        >
+                          <span className="truncate">{project}</span>
+                          <span className="ml-3 shrink-0 text-[9.5px] text-[#8A97AA]">
+                            {payload?.projectMeta[project]?.productFamily || "Uncategorized"}
+                          </span>
+                        </button>
+                      ))
+                    ) : (
+                      <p className="px-3 py-4 text-center text-[11px] text-[#8A97AA]">No matching projects</p>
+                    )}
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
           )}
         </div>
       <main className="px-6 py-8 lg:px-8">
@@ -307,42 +543,57 @@ export default function SchedulePage() {
         <AnimatePresence mode="wait">
           {workspace === "overview" && (
             <motion.div key="overview" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -5 }}>
-              <div className="min-w-0">
-                  <div className="overflow-x-auto rounded-2xl border border-black/[0.07] bg-[#FBFCFE] shadow-[0_16px_40px_-34px_rgba(11,18,32,0.5)]">
-                    <div className="grid min-h-[520px] min-w-[1320px] grid-cols-10 divide-x divide-black/[0.06]">
-                      {PROJECT_PHASES.map((phase, index) => (
-                        <section
-                          key={phase}
-                          onDragOver={allowDrop}
-                          onDrop={() => {
-                            if (draggedProject) saveCell("HW Schedule", draggedProject, "Phase", phase);
-                            setDraggedProject(null);
-                          }}
-                          className="group bg-white/65 p-3 transition-colors hover:bg-white"
-                        >
-                          <div className="flex items-center justify-between">
-                            <span className="text-[9px] font-semibold tracking-[0.16em] text-[#A0AEC0]">{String(index + 1).padStart(2, "0")}</span>
-                            <span className="rounded-full bg-[#EEF4FF] px-2 py-0.5 text-[10px] font-semibold text-[#0066FF]">{phaseGroups[phase].length}</span>
+              <div className="min-w-0 overflow-x-auto px-px pb-2 pt-1">
+                <div className="grid h-[calc(100vh-210px)] min-h-[520px] max-h-[760px] min-w-[1120px] grid-cols-10 overflow-hidden rounded-[17px] border border-black/[0.055] bg-[#FCFDFE]">
+                  {PROJECT_PHASES.map((phase, index) => {
+                    return (
+                      <section
+                        key={phase}
+                        onDragOver={allowDrop}
+                        onDrop={(event) => dropProjectIntoPhase(event, phase)}
+                        className={`relative flex min-h-0 flex-col bg-[#FCFDFE] px-3 pb-3 ${index > 0 ? "border-l border-black/[0.055]" : ""}`}
+                      >
+                        <div className="sticky top-0 z-10 shrink-0 bg-[#FCFDFE] pb-3 pt-4">
+                          <div className="relative flex h-5 items-center justify-center">
+                            <span className="absolute left-0 text-[9px] font-medium tracking-[0.12em] text-[#9AA6B8]">
+                              {String(index + 1).padStart(2, "0")}
+                            </span>
+                            <h3 className="text-center text-[13px] font-semibold tracking-[-0.015em] text-[#172033]">{phase}</h3>
                           </div>
-                          <h3 className="mt-2 text-[12px] font-semibold text-[#26344E]">{phase}</h3>
-                          <div className="mt-3 flex items-center" aria-hidden="true">
-                            <span className="h-2 w-2 shrink-0 rounded-full bg-[#0066FF] shadow-[0_0_0_4px_rgba(0,102,255,0.09)]" />
-                            {index < PROJECT_PHASES.length - 1 && <span className="h-px flex-1 bg-[#BCD3F7]" />}
+                          <p className="mt-2 text-center text-[10px] font-medium tabular-nums text-[#70809A]">
+                            {phaseGroups[phase].length} {phaseGroups[phase].length === 1 ? "project" : "projects"}
+                          </p>
+                          <div className="relative mt-3 h-px bg-[#2F80ED]">
+                            <span className="absolute left-1/2 top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#1672E8] shadow-[0_0_0_2px_rgba(255,255,255,0.9)]" />
                           </div>
-                          <div className="mt-4 max-h-[420px] space-y-2 overflow-y-auto pr-0.5">
-                            {phaseGroups[phase].map((project) => (
-                              <ProjectPill key={project} project={project} canEdit={canEdit} onStart={setDraggedProject} onOpen={openProject} />
-                            ))}
-                          </div>
-                        </section>
-                      ))}
-                    </div>
-                  </div>
+                        </div>
+                        <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pt-3 pr-0.5">
+                          {phaseGroups[phase].map((project) => (
+                            <StageProjectCard
+                              key={project}
+                              project={project}
+                              productFamily={payload?.projectMeta[project]?.productFamily}
+                              owner={payload?.tables["HW Schedule"][project]?.Owner}
+                              status={(payload?.tables["HW Schedule"][project]?.Status ?? "") as ProjectStatusValue}
+                              canEdit={canEdit}
+                              onStart={setDraggedProject}
+                              onOpen={openProject}
+                              onStatusDrop={(targetProject, status) => {
+                                saveCell("HW Schedule", targetProject, "Status", status);
+                                setDraggedStatus(null);
+                              }}
+                            />
+                          ))}
+                        </div>
+                      </section>
+                    );
+                  })}
+                </div>
               </div>
             </motion.div>
           )}
 
-          {workspace === "schedules" && (
+          {workspace === "schedules" && selectedProject && (
             <motion.div key="schedules" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -5 }}>
               <div className="flex flex-col justify-between gap-5 md:flex-row md:items-end">
                 <SectionHeading
@@ -364,6 +615,7 @@ export default function SchedulePage() {
                   <div className="flex min-w-max gap-3">
                     {(SCHEDULE_TABLES[scheduleSheet] as readonly string[])
                       .filter((field) => !["Project", "Status", "Phase"].includes(field))
+                      .sort((left, right) => left === "Owner" ? -1 : right === "Owner" ? 1 : 0)
                       .map((field, index) => {
                         const value = payload?.tables[scheduleSheet][selectedProject]?.[field] ?? "";
                         const key = `${scheduleSheet}:${selectedProject}:${field}`;
@@ -376,13 +628,29 @@ export default function SchedulePage() {
                             className="block w-[154px] shrink-0 rounded-xl border border-black/[0.07] bg-[#FBFCFE] p-3 transition-colors focus-within:border-[#0066FF]/45 focus-within:bg-white"
                           >
                             <span className="block h-8 text-[11px] font-semibold leading-4 text-[#4A5A74]">{field}</span>
-                            <input
-                              type="date"
-                              value={value}
-                              disabled={!canEdit || !selectedProject}
-                              onChange={(event) => saveCell(scheduleSheet, selectedProject, field, event.target.value)}
-                              className="mt-2 w-full rounded-lg border border-black/[0.08] bg-white px-2 py-2 text-[11px] text-[#26344E] outline-none disabled:cursor-default disabled:bg-[#F4F6F9]"
-                            />
+                            {field === "Owner" ? (
+                              <input
+                                key={`${selectedProject}:${value}`}
+                                type="text"
+                                defaultValue={value}
+                                disabled={!canEdit || !selectedProject}
+                                onBlur={(event) => {
+                                  if (event.currentTarget.value !== value) {
+                                    saveCell(scheduleSheet, selectedProject, field, event.currentTarget.value);
+                                  }
+                                }}
+                                placeholder="Enter owner"
+                                className="mt-2 w-full rounded-lg border border-black/[0.08] bg-white px-2 py-2 text-[11px] text-[#26344E] outline-none disabled:cursor-default disabled:bg-[#F4F6F9]"
+                              />
+                            ) : (
+                              <input
+                                type="date"
+                                value={value}
+                                disabled={!canEdit || !selectedProject}
+                                onChange={(event) => saveCell(scheduleSheet, selectedProject, field, event.target.value)}
+                                className="mt-2 w-full rounded-lg border border-black/[0.08] bg-white px-2 py-2 text-[11px] text-[#26344E] outline-none disabled:cursor-default disabled:bg-[#F4F6F9]"
+                              />
+                            )}
                             <span className="mt-2 block text-[9px] font-medium uppercase tracking-[0.12em] text-[#A0AEC0]">
                               {savingKey === key ? "Saving" : value ? "Committed" : "Open"}
                             </span>
@@ -395,7 +663,7 @@ export default function SchedulePage() {
             </motion.div>
           )}
 
-          {workspace === "heatmaps" && (
+          {workspace === "heatmaps" && selectedProject && (
             <motion.div key="heatmaps" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -5 }}>
               <div className="flex flex-col justify-between gap-5 md:flex-row md:items-end">
                 <SectionHeading
@@ -483,7 +751,7 @@ export default function SchedulePage() {
             </motion.div>
           )}
 
-          {workspace === "briefs" && (
+          {workspace === "briefs" && selectedProject && (
             <motion.div key="briefs" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -5 }}>
               <div className="flex flex-col justify-between gap-5 md:flex-row md:items-end">
                 <SectionHeading

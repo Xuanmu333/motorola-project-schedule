@@ -6,6 +6,8 @@ import { usePathname } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import { NAV_GROUPS, resolveNav } from "@/lib/nav";
 import { useRoadmapControls, ALL, UNCATEGORIZED } from "@/lib/roadmap-controls";
+import { pageIdFromPath } from "@/lib/access-pages";
+import { ShieldCheck } from "@phosphor-icons/react";
 
 /** 通用筛选下拉:白色圆角面板 + 动画,与导航栏下拉风格一致 */
 function FilterSelect({
@@ -143,6 +145,7 @@ function FilterSelect({
   "/toolbox/guidance": "Guidance",
   "/toolbox/big-rule": "Big Rule",
   "/toolbox/others": "Others",
+  "/admin": "Access Administration",
 };
 
 /**
@@ -160,30 +163,39 @@ export default function TopNav() {
   // 仅 roadmap 页显示编辑/筛选控制区
   const isRoadmap = pathname === "/roadmap";
   const {
-    editingMode,
-    setEditingMode,
     filterDesign,
     setFilterDesign,
     filterFamily,
     setFilterFamily,
     filterOptions,
-    canEdit,
-    setAdding,
   } = useRoadmapControls();
 
   const [openGroup, setOpenGroup] = useState<string | null>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
   // 鼠标悬停的导航组(黑胶囊平滑跟随)
   const [hovered, setHovered] = useState<string | null>(null);
+  const [access, setAccess] = useState<{ email: string | null; role: string; accessiblePages: string[] } | null>(null);
 
   const rootRef = useRef<HTMLDivElement>(null);
   const closeTimer = useRef<number | null>(null);
 
-  // 路由变化时收起所有菜单
   useEffect(() => {
-    setOpenGroup(null);
-    setMobileOpen(false);
+    fetch("/api/me", { cache: "no-store" })
+      .then((response) => response.json())
+      .then((payload) => setAccess(payload))
+      .catch(() => setAccess(null));
   }, [pathname]);
+
+  const visibleGroups = NAV_GROUPS.map((group) => ({
+    ...group,
+    items: access?.email
+      ? group.items.filter((item) => {
+          const id = pageIdFromPath(item.path);
+          return id ? access.accessiblePages.includes(id) : true;
+        })
+      : group.items,
+  })).filter((group) => group.items.length > 0);
+  const isAdministrator = access?.role === "admin" || access?.role === "super_admin";
 
   // 点击外部关闭下拉 + Esc 关闭下拉/抽屉
   useEffect(() => {
@@ -227,7 +239,7 @@ export default function TopNav() {
         {/* 品牌:左上角页面标题 + 筛选器(标题右侧,无外层胶囊) */}
         <div className="flex shrink-0 items-center gap-4">
           <Link
-            href="/roadmap"
+            href="/pdc-landing.html"
             className="flex shrink-0 items-center gap-3"
             aria-label={pageTitle}
           >
@@ -265,7 +277,13 @@ export default function TopNav() {
         {/* 桌面胶囊导航(保持 roadmap 原始布局位置) */}
         <nav aria-label="主导航" className="hidden md:block">
           <div className="flex h-[44px] items-center gap-1 rounded-full border border-black/[0.07] bg-white/70 px-1.5 backdrop-blur">
-            {NAV_GROUPS.map((group) => {
+            <Link
+              href="/pdc-landing.html"
+              className="rounded-full px-4 py-2.5 text-[14px] font-medium text-[#0B1220] transition-colors hover:bg-black/[0.04]"
+            >
+              Home
+            </Link>
+            {visibleGroups.map((group) => {
               const isOpen = openGroup === group.key;
               // 黑胶囊目标:鼠标悬停的导航,否则当前激活页
               const pillActive = (hovered ?? activeGroup) === group.key;
@@ -350,6 +368,14 @@ export default function TopNav() {
                 </div>
               );
             })}
+            {isAdministrator && (
+              <Link
+                href="/admin"
+                className={`relative flex items-center gap-1.5 rounded-full px-4 py-2.5 text-[14px] font-medium ${pathname.startsWith("/admin") ? "bg-[#0B1220] text-white" : "text-[#0B1220] hover:bg-black/[0.04]"}`}
+              >
+                <ShieldCheck size={16} weight="fill" /> Admin
+              </Link>
+            )}
           </div>
         </nav>
 
@@ -405,7 +431,15 @@ export default function TopNav() {
                 </button>
               </div>
 
-              {NAV_GROUPS.map((group) => {
+              <Link
+                href="/pdc-landing.html"
+                onClick={() => setMobileOpen(false)}
+                className="mt-6 flex items-center rounded-xl bg-[#F2F5FA] px-3 py-2.5 text-[14px] font-medium text-[#0B1220]"
+              >
+                Home
+              </Link>
+
+              {visibleGroups.map((group) => {
                 const isActive = activeGroup === group.key;
                 return (
                   <div key={group.key} className="mt-6">
@@ -445,6 +479,11 @@ export default function TopNav() {
                   </div>
                 );
               })}
+              {isAdministrator && (
+                <Link href="/admin" onClick={() => setMobileOpen(false)} className="mt-6 flex items-center gap-2 rounded-xl bg-[#0B1220] px-3 py-2.5 text-[14px] font-medium text-white">
+                  <ShieldCheck size={17} weight="fill" /> Access Administration
+                </Link>
+              )}
             </motion.aside>
           </>
         )}

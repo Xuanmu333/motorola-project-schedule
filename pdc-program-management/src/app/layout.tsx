@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import Providers from "./providers";
 import TopNav from "@/components/TopNav";
+import PageAccessGate from "@/components/PageAccessGate";
 import { RoadmapControlsProvider } from "@/lib/roadmap-controls";
 import "./globals.css";
 
@@ -25,7 +26,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             <TopNav />
             {/* 顶部 72px 固定导航,内容区留出相同高度避免被遮挡;浅色主题背景 */}
             <main className="min-h-screen overflow-x-auto bg-[#fafafa] pt-[72px]">
-              {children}
+              <PageAccessGate>{children}</PageAccessGate>
             </main>
           </RoadmapControlsProvider>
         </Providers>
