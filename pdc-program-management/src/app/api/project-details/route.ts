@@ -3,12 +3,14 @@ import {
   readProjectDetails,
   writeProjectDetails,
 } from "@/lib/sheets";
-import { requireEditor } from "@/lib/auth-guard";
+import { requireEditor, requireViewer } from "@/lib/auth-guard";
 
 export const dynamic = "force-dynamic";
 
 /** GET /api/project-details?project=X — 读 Onepage 表项目详情 */
 export async function GET(req: Request) {
+  const guard = await requireViewer("roadmap");
+  if (!guard.ok) return guard.response;
   try {
     const url = new URL(req.url);
     const project = url.searchParams.get("project")?.trim() ?? "";
@@ -30,7 +32,7 @@ export async function GET(req: Request) {
  *  body: { project: string, fields: Record<string, string> }
  */
 export async function POST(req: Request) {
-  const guard = await requireEditor();
+  const guard = await requireEditor("roadmap");
   if (!guard.ok) return guard.response;
 
   let body: { project?: string; fields?: Record<string, string> };

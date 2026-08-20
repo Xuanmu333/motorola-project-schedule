@@ -1,6 +1,12 @@
 import { NextResponse } from "next/server";
-import { getEditSession, requireEditor } from "@/lib/auth-guard";
-import { readRoadmap, readScheduleDashboardTables, setScheduleDashboardCell } from "@/lib/sheets";
+import { getEditSession, requireEditor, requireViewer } from "@/lib/auth-guard";
+import {
+  readOnepageProjectMeta,
+  readProjectReference,
+  readRoadmap,
+  readScheduleDashboardTables,
+  setScheduleDashboardCell,
+} from "@/lib/sheets";
 import {
   PROJECT_PHASES,
   PROJECT_STATUSES,
@@ -12,7 +18,14 @@ import {
 
 export const dynamic = "force-dynamic";
 
-let dashboardCache: { projects: string[]; roadmapProjects: string[]; tables: ScheduleTablesData } | null = null;
+type ProjectMetaMap = Record<string, { designTeam: string; productFamily: string }>;
+
+let dashboardCache: {
+  projects: string[];
+  roadmapProjects: string[];
+  projectMeta: ProjectMetaMap;
+  tables: ScheduleTablesData;
+} | null = null;
 
 function emptyTables(): ScheduleTablesData {
   return Object.fromEntries(
@@ -30,16 +43,35 @@ function withTimeout<T>(promise: Promise<T>, milliseconds: number, label: string
 }
 
 export async function GET() {
-  const [roadmapResult, tablesResult, sessionResult] = await Promise.allSettled([
+  const accessGuard = await requireViewer("schedule");
+  if (!accessGuard.ok) return accessGuard.response;
+  const [roadmapResult, tablesResult, sessionResult, projectMetaResult] = await Promise.allSettled([
     withTimeout(readRoadmap(), 10_000, "Roadmap"),
     withTimeout(readScheduleDashboardTables(), 10_000, "Schedule sheets"),
-    withTimeout(getEditSession(), 4_000, "Session"),
+    withTimeout(getEditSession("schedule"), 4_000, "Session"),
+    withTimeout(
+      Promise.all([
+        readProjectReference().catch(() => ({})),
+        readOnepageProjectMeta().catch(() => ({})),
+      ]).then(([reference, onepage]) => {
+        const merged: ProjectMetaMap = { ...reference };
+        for (const [project, meta] of Object.entries(onepage)) {
+          if (meta.designTeam || meta.productFamily) merged[project] = meta;
+        }
+        return merged;
+      }),
+      10_000,
+      "Project metadata",
+    ),
   ]);
   try {
     const tables = tablesResult.status === "fulfilled"
       ? tablesResult.value
       : dashboardCache?.tables ?? emptyTables();
     const session = sessionResult.status === "fulfilled" ? sessionResult.value : null;
+    const projectMeta = projectMetaResult.status === "fulfilled"
+      ? projectMetaResult.value
+      : dashboardCache?.projectMeta ?? {};
     const projects = new Set<string>();
     const roadmapProjects = new Set<string>();
     if (roadmapResult.status === "fulfilled") {
@@ -62,7 +94,12 @@ export async function GET() {
     }
     const projectList = [...projects].sort();
     if (projectList.length > 0 || tablesResult.status === "fulfilled") {
-      dashboardCache = { projects: projectList, roadmapProjects: [...roadmapProjects].sort(), tables };
+      dashboardCache = {
+        projects: projectList,
+        roadmapProjects: [...roadmapProjects].sort(),
+        projectMeta,
+        tables,
+      };
     }
     const syncWarning = roadmapResult.status === "rejected" || tablesResult.status === "rejected"
       ? "Google Sheets connection is unstable. Showing the latest available data; edits will retry on save."
@@ -71,6 +108,7 @@ export async function GET() {
       {
         projects: projectList,
         roadmapProjects: [...roadmapProjects].sort(),
+        projectMeta,
         tables,
         canEdit: session?.canEdit ?? false,
         email: session?.email ?? null,
@@ -88,7 +126,7 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
-  const guard = await requireEditor();
+  const guard = await requireEditor("schedule");
   if (!guard.ok) return guard.response;
 
   let body: { sheet?: string; project?: string; field?: string; value?: string };
@@ -114,7 +152,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: `字段不属于 ${sheet}: ${field}` }, { status: 400 });
   }
 
-  if (field === "Status") {
+  if (field === "Status" && value) {
     const statuses = PROJECT_STATUSES.map((status) => status.key) as readonly string[];
     if (!statuses.includes(value)) {
       return NextResponse.json({ error: "无效的项目状态" }, { status: 400 });

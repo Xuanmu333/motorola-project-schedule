@@ -1,26 +1,8 @@
 import { NextResponse } from "next/server";
-import { google, type sheets_v4 } from "googleapis";
+import { appendAccessRequests } from "@/lib/access-approval";
+import { isAccessPageId, type AccessPermission } from "@/lib/access-pages";
 
 export const dynamic = "force-dynamic";
-
-/** 申请写入权限(读写,凭据为 ADC) */
-const SCOPES = ["https://www.googleapis.com/auth/spreadsheets"];
-
-let client: sheets_v4.Sheets | null = null;
-
-function getSheets(): sheets_v4.Sheets {
-  if (!client) {
-    const auth = new google.auth.GoogleAuth({ scopes: SCOPES });
-    client = google.sheets({ version: "v4", auth });
-  }
-  return client;
-}
-
-function requireRequestsId(): string {
-  const id = process.env.ACCESS_REQUESTS_SPREADSHEET_ID;
-  if (!id) throw new Error("ACCESS_REQUESTS_SPREADSHEET_ID 未配置");
-  return id;
-}
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -56,7 +38,11 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "提交过于频繁,请稍后再试" }, { status: 429 });
   }
 
-  let body: { name?: string; email?: string; department?: string; reason?: string };
+  let body: {
+    name?: string; email?: string; department?: string; reason?: string;
+    page?: string; permission?: string;
+    requests?: Array<{ page?: string; permission?: string }>;
+  };
   try {
     body = await req.json();
   } catch {
@@ -67,6 +53,9 @@ export async function POST(req: Request) {
   const email = body.email?.trim().toLowerCase() ?? "";
   const department = body.department?.trim() ?? "";
   const reason = body.reason?.trim() ?? "";
+  const requestedScopes = Array.isArray(body.requests)
+    ? body.requests
+    : [{ page: body.page, permission: body.permission }];
 
   if (!name || name.length > 100) {
     return NextResponse.json({ error: "请填写姓名(≤100 字符)" }, { status: 400 });
@@ -80,28 +69,26 @@ export async function POST(req: Request) {
   if (department.length > 100) {
     return NextResponse.json({ error: "部门信息过长" }, { status: 400 });
   }
-
-  const row = [
-    new Date().toISOString(), // Timestamp
-    name,
-    email,
-    department,
-    reason,
-    "Pending", // Status: Pending / Approved / Denied
-  ];
+  if (requestedScopes.length < 1 || requestedScopes.length > 20) {
+    return NextResponse.json({ error: "请选择 1–20 个页面" }, { status: 400 });
+  }
+  const normalizedScopes = requestedScopes.map((scope) => ({
+    page: scope.page?.trim() ?? "",
+    permission: scope.permission?.trim().toLowerCase() as AccessPermission,
+  }));
+  if (normalizedScopes.some((scope) => !isAccessPageId(scope.page) || scope.page === "*")) {
+    return NextResponse.json({ error: "页面选择无效" }, { status: 400 });
+  }
+  if (normalizedScopes.some((scope) => scope.permission !== "view" && scope.permission !== "edit")) {
+    return NextResponse.json({ error: "请选择访问或编辑权限" }, { status: 400 });
+  }
+  if (new Set(normalizedScopes.map((scope) => scope.page)).size !== normalizedScopes.length) {
+    return NextResponse.json({ error: "同一页面不能重复申请" }, { status: 400 });
+  }
 
   try {
-    const sheets = getSheets();
-    const id = requireRequestsId();
-    // RAW 模式写入,避免以 = + - @ 开头的内容被当作公式执行(公式注入防护)
-    await sheets.spreadsheets.values.append({
-      spreadsheetId: id,
-      range: "Requests!A1:F1",
-      valueInputOption: "RAW",
-      insertDataOption: "INSERT_ROWS",
-      requestBody: { values: [row] },
-    });
-    return NextResponse.json({ ok: true });
+    await appendAccessRequests(normalizedScopes.map((scope) => ({ name, email, department, reason, ...scope })));
+    return NextResponse.json({ ok: true, count: normalizedScopes.length });
   } catch (err) {
     console.error("[api/access-requests] POST", err);
     // 不向客户端泄漏底层错误(可能含表 ID/范围等内部信息)

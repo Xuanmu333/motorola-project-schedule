@@ -1,11 +1,13 @@
 import { NextResponse } from "next/server";
 import { readSchedule, setScheduleCell } from "@/lib/sheets";
-import { requireEditor } from "@/lib/auth-guard";
+import { requireEditor, requireViewer } from "@/lib/auth-guard";
 
 export const dynamic = "force-dynamic";
 
 /** GET /api/schedule?project=X — 读取项目 Schedule;未录入返回 phases+空 rows */
 export async function GET(req: Request) {
+  const guard = await requireViewer("schedule");
+  if (!guard.ok) return guard.response;
   const url = new URL(req.url);
   const project = url.searchParams.get("project")?.trim();
   if (!project) {
@@ -25,7 +27,7 @@ export async function GET(req: Request) {
 
 /** POST /api/schedule — 写入 {project, dimension: POR|CWV, phase, value};value 空即清除 */
 export async function POST(req: Request) {
-  const guard = await requireEditor();
+  const guard = await requireEditor("schedule");
   if (!guard.ok) return guard.response;
 
   let body: {

@@ -184,7 +184,7 @@ export default function RoadmapPage() {
     (async () => {
       try {
         const [meRes, dataRes] = await Promise.all([
-          fetch("/api/me", { cache: "no-store" }),
+          fetch("/api/me?page=roadmap", { cache: "no-store" }),
           fetch("/api/roadmap", { cache: "no-store" }),
         ]);
         if (!meRes.ok || !dataRes.ok) throw new Error("加载失败");
@@ -389,7 +389,7 @@ export default function RoadmapPage() {
     setLoading(true);
     try {
       const [meRes, dataRes] = await Promise.all([
-        fetch("/api/me", { cache: "no-store" }),
+        fetch("/api/me?page=roadmap", { cache: "no-store" }),
         fetch("/api/roadmap", { cache: "no-store" }),
       ]);
       if (!meRes.ok || !dataRes.ok) throw new Error("加载失败");
