@@ -196,6 +196,10 @@ export default function TopNav() {
       : group.items,
   })).filter((group) => group.items.length > 0);
   const isAdministrator = access?.role === "admin" || access?.role === "super_admin";
+  const activeTopLevel = pathname.startsWith("/admin")
+    ? "admin"
+    : activeGroup ?? "home";
+  const pillTarget = hovered ?? activeTopLevel;
 
   // 点击外部关闭下拉 + Esc 关闭下拉/抽屉
   useEffect(() => {
@@ -279,14 +283,25 @@ export default function TopNav() {
           <div className="flex h-[44px] items-center gap-1 rounded-full border border-black/[0.07] bg-white/70 px-1.5 backdrop-blur">
             <Link
               href="/pdc-landing.html"
-              className="rounded-full px-4 py-2.5 text-[14px] font-medium text-[#0B1220] transition-colors hover:bg-black/[0.04]"
+              onMouseEnter={() => setHovered("home")}
+              onMouseLeave={() => setHovered(null)}
+              className={`relative rounded-full px-4 py-2.5 text-[14px] font-medium transition-colors duration-150 ${
+                pillTarget === "home" ? "text-white" : "text-[#0B1220]"
+              }`}
             >
-              Home
+              {pillTarget === "home" && (
+                <motion.span
+                  layoutId="topnav-active-pill"
+                  className="absolute inset-0 rounded-full bg-[#0B1220]"
+                  transition={{ type: "spring", stiffness: 550, damping: 42 }}
+                />
+              )}
+              <span className="relative z-10">Home</span>
             </Link>
             {visibleGroups.map((group) => {
               const isOpen = openGroup === group.key;
               // 黑胶囊目标:鼠标悬停的导航,否则当前激活页
-              const pillActive = (hovered ?? activeGroup) === group.key;
+              const pillActive = pillTarget === group.key;
               return (
                 <div
                   key={group.key}
@@ -371,9 +386,22 @@ export default function TopNav() {
             {isAdministrator && (
               <Link
                 href="/admin"
-                className={`relative flex items-center gap-1.5 rounded-full px-4 py-2.5 text-[14px] font-medium ${pathname.startsWith("/admin") ? "bg-[#0B1220] text-white" : "text-[#0B1220] hover:bg-black/[0.04]"}`}
+                onMouseEnter={() => setHovered("admin")}
+                onMouseLeave={() => setHovered(null)}
+                className={`relative flex items-center gap-1.5 rounded-full px-4 py-2.5 text-[14px] font-medium transition-colors duration-150 ${
+                  pillTarget === "admin" ? "text-white" : "text-[#0B1220]"
+                }`}
               >
-                <ShieldCheck size={16} weight="fill" /> Admin
+                {pillTarget === "admin" && (
+                  <motion.span
+                    layoutId="topnav-active-pill"
+                    className="absolute inset-0 rounded-full bg-[#0B1220]"
+                    transition={{ type: "spring", stiffness: 550, damping: 42 }}
+                  />
+                )}
+                <span className="relative z-10 flex items-center gap-1.5">
+                  <ShieldCheck size={16} weight="fill" /> Admin
+                </span>
               </Link>
             )}
           </div>

@@ -16,7 +16,17 @@ import {
   type ScheduleSheetName,
 } from "@/lib/schedule-dashboard";
 
-type Workspace = "overview" | "schedules" | "heatmaps" | "briefs";
+type Workspace =
+  | "overview"
+  | "schedules"
+  | "heatmaps"
+  | "briefs"
+  | "review360"
+  | "esg"
+  | "altDvt"
+  | "lotX"
+  | "performance"
+  | "titc";
 type ScheduleSheet = "HW Schedule" | "SW Schedule" | "Camera Schedule";
 type HeatmapSheet = "HW Heatmap" | "SW Heatmap" | "Camera Heatmap";
 type IssueSheet = keyof typeof ISSUE_FIELDS;
@@ -43,10 +53,16 @@ const workspaceItems: { key: Workspace; label: string; description: string }[] =
   { key: "overview", label: "Overview", description: "Projects in development" },
 ];
 
-const projectWorkspaceItems: { key: Exclude<Workspace, "overview">; label: string }[] = [
-  { key: "schedules", label: "Schedule" },
-  { key: "heatmaps", label: "Heatmaps" },
-  { key: "briefs", label: "Executive Briefs" },
+const projectWorkspaceItems: { key: Exclude<Workspace, "overview">; label: string; placeholder?: boolean }[] = [
+  { key: "schedules", label: "HW Status" },
+  { key: "heatmaps", label: "SW Status" },
+  { key: "briefs", label: "Camera Status" },
+  { key: "review360", label: "360° Review Status", placeholder: true },
+  { key: "esg", label: "ESG", placeholder: true },
+  { key: "altDvt", label: "ALT/DVT Summary", placeholder: true },
+  { key: "lotX", label: "Lot X", placeholder: true },
+  { key: "performance", label: "Performance Card", placeholder: true },
+  { key: "titc", label: "TITC", placeholder: true },
 ];
 
 const HEALTH_ITEMS = [
@@ -524,13 +540,13 @@ export default function SchedulePage() {
         </div>
       <main className="px-6 py-8 lg:px-8">
         {workspace !== "overview" && selectedProject && (
-          <div className="mb-7 inline-flex rounded-xl border border-black/[0.07] bg-[#F2F5FA] p-1">
+          <div className="mb-7 flex max-w-full overflow-x-auto rounded-xl border border-black/[0.07] bg-[#F2F5FA] p-1">
             {projectWorkspaceItems.map((item) => (
               <button
                 key={item.key}
                 type="button"
                 onClick={() => setWorkspace(item.key)}
-                className={`relative rounded-lg px-4 py-2 text-[12px] font-medium transition-colors ${workspace === item.key ? "text-[#0B1220]" : "text-[#718096] hover:text-[#33415C]"}`}
+                className={`relative shrink-0 rounded-lg px-4 py-2 text-[12px] font-medium transition-colors ${workspace === item.key ? "text-[#0B1220]" : "text-[#718096] hover:text-[#33415C]"}`}
               >
                 {workspace === item.key && (
                   <motion.span layoutId="project-workspace-active" className="absolute inset-0 rounded-lg border border-black/[0.06] bg-white shadow-sm" />
@@ -793,6 +809,28 @@ export default function SchedulePage() {
               </div>
             </motion.div>
           )}
+
+          {projectWorkspaceItems
+            .filter((item) => item.placeholder && item.key === workspace)
+            .map((item) => (
+              <motion.div
+                key={item.key}
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -5 }}
+                className="rounded-2xl border border-black/[0.07] bg-[#FBFCFE] px-6 py-10"
+              >
+                <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[#0066FF]">
+                  Project workspace
+                </p>
+                <h2 className="mt-2 text-[24px] font-semibold tracking-[-0.025em] text-[#0B1220]">
+                  {item.label}
+                </h2>
+                <p className="mt-2 text-[13px] text-[#718096]">
+                  This tab is ready. Google Sheets connection will be added later.
+                </p>
+              </motion.div>
+            ))}
         </AnimatePresence>
       </main>
       </motion.section>

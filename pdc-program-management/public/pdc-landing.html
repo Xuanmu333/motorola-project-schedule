@@ -117,6 +117,7 @@
     right: 1%;
   }
   .lnd-nav-groups {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 4px;
@@ -129,8 +130,25 @@
   }
   .lnd-nav-group {
     position: relative;
+    z-index: 1;
+  }
+  .lnd-nav-pill {
+    position: absolute;
+    z-index: 0;
+    left: 0;
+    top: 2px;
+    height: calc(100% - 4px);
+    width: 0;
+    border-radius: 999px;
+    background: var(--ink);
+    pointer-events: none;
+    transform: translateX(0);
+    transition: transform .36s cubic-bezier(.22, 1, .36, 1), width .36s cubic-bezier(.22, 1, .36, 1);
+    will-change: transform, width;
   }
   .lnd-nav-btn {
+    position: relative;
+    z-index: 1;
     display: flex;
     align-items: center;
     padding: 10px 20px;
@@ -142,21 +160,20 @@
     font-size: 14px;
     font-weight: 500;
     cursor: pointer;
-    transition: background .15s ease, color .15s ease;
+    transition: color .15s ease;
     text-decoration: none;
   }
   .lnd-nav-btn:hover {
-    background: rgba(0, 102, 255, .06);
+    background: transparent;
   }
+  .lnd-nav-btn.pill-target,
   .lnd-nav-group.open .lnd-nav-btn {
-    background: var(--ink);
     color: #fff;
   }
   .lnd-nav-home {
-    background: var(--ink);
-    color: #fff;
+    color: var(--ink);
   }
-  .lnd-nav-home:hover { background: var(--ink); color:#fff; }
+  .lnd-nav-home:hover { background: transparent; }
   .lnd-nav-menu {
     position: absolute;
     top: calc(100% + 8px);
@@ -172,6 +189,9 @@
     visibility: hidden;
     transition: opacity .16s ease, transform .16s ease, visibility .16s;
     z-index: 50;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .lnd-nav-pill { transition: none; }
   }
   .lnd-nav-group.open .lnd-nav-menu {
     opacity: 1;
@@ -478,6 +498,7 @@
       <!-- 顶部导航:Home / Database / Function / Toolbox -->
       <div class="lnd-nav" role="navigation" aria-label="Primary">
         <div class="lnd-nav-groups" id="lnd-nav-groups">
+          <span class="lnd-nav-pill" id="lnd-nav-pill" aria-hidden="true"></span>
           <a class="lnd-nav-btn lnd-nav-home" href="/pdc-landing.html">Home</a>
         </div>
       </div>
@@ -504,11 +525,6 @@
             <button type="submit" class="btn btn-primary" id="btn-login">Login</button>
           </form>
           <a href="#" class="btn btn-secondary" id="btn-request">Request Access</a>
-          <form action="/api/auth/signin/google" method="POST" id="admin-login-form" data-auth-form>
-            <input type="hidden" name="csrfToken" value="">
-            <input type="hidden" name="callbackUrl" value="/admin">
-            <button type="submit" class="btn btn-secondary" id="btn-admin-login">Admin Login</button>
-          </form>
         </div>
 
         <!-- 登录错误/权限提示(默认隐藏,JS 根据 URL ?error= 显示) -->
@@ -609,12 +625,8 @@
                 '<a class="btn btn-primary" style="flex:1 1 0;text-align:center;pointer-events:none;" title="' +
                 s.user.email + '">' + s.user.email + '</a>';
             }
-            var adminLogin = document.getElementById('admin-login-form');
-            if (adminLogin) adminLogin.outerHTML = '<a class="btn btn-secondary" href="/admin">Admin Center</a>';
             // 已登录后仍保留 Request Access,方便申请其他页面或升级为编辑权限
             document.body.classList.add('logged-in');
-            var req = document.getElementById('btn-request');
-            if (req) req.textContent = 'Request Page Access';
             var requestForm = document.getElementById('request-form');
             if (requestForm && requestForm.email) requestForm.email.value = s.user.email;
             // 标题测宽(布局变化后确保不溢出)
@@ -867,7 +879,7 @@
 </script>
 
 <script>
-  /* --- 顶部导航:Database / Function / Toolbox --- */
+  /* --- 顶部导航:Home / Database / Function / Toolbox / Admin --- */
   (function () {
     var GROUPS = [
       { label: 'Database', items: [
@@ -886,6 +898,8 @@
     ];
     var container = document.getElementById('lnd-nav-groups');
     if (!container) return;
+    var pill = document.getElementById('lnd-nav-pill');
+    var home = container.querySelector('.lnd-nav-home');
     GROUPS.forEach(function (g) {
       var group = document.createElement('div');
       group.className = 'lnd-nav-group';
@@ -906,6 +920,18 @@
       container.appendChild(group);
     });
     var groups = Array.prototype.slice.call(container.querySelectorAll('.lnd-nav-group'));
+    function navTargets() {
+      return Array.prototype.slice.call(container.querySelectorAll('.lnd-nav-btn'));
+    }
+    function movePill(target) {
+      if (!pill || !target) return;
+      navTargets().forEach(function (item) { item.classList.toggle('pill-target', item === target); });
+      var containerRect = container.getBoundingClientRect();
+      var targetRect = target.getBoundingClientRect();
+      pill.style.width = targetRect.width + 'px';
+      pill.style.transform = 'translateX(' + (targetRect.left - containerRect.left) + 'px)';
+    }
+    function restorePill() { movePill(home); }
     function closeAll(except) {
       groups.forEach(function (g) { if (g !== except) g.classList.remove('open'); });
     }
@@ -918,13 +944,32 @@
       });
       g.addEventListener('mouseenter', function () { closeAll(); g.classList.add('open'); });
       g.addEventListener('mouseleave', function () { g.classList.remove('open'); });
+      g.addEventListener('mouseenter', function () { movePill(btn); });
     });
+    if (home) home.addEventListener('mouseenter', function () { closeAll(); movePill(home); });
+    container.addEventListener('mouseleave', function () { closeAll(); restorePill(); });
     document.addEventListener('mousedown', function (e) {
       if (!container.contains(e.target)) closeAll();
     });
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') closeAll();
     });
+    fetch('/api/me', { credentials: 'same-origin', cache: 'no-store' })
+      .then(function (response) { return response.json(); })
+      .then(function (profile) {
+        if (profile && (profile.role === 'admin' || profile.role === 'super_admin')) {
+          var admin = document.createElement('a');
+          admin.className = 'lnd-nav-btn';
+          admin.href = '/admin';
+          admin.textContent = 'Admin';
+          admin.addEventListener('mouseenter', function () { closeAll(); movePill(admin); });
+          container.appendChild(admin);
+        }
+        requestAnimationFrame(restorePill);
+      })
+      .catch(function () { requestAnimationFrame(restorePill); });
+    window.addEventListener('resize', restorePill);
+    requestAnimationFrame(restorePill);
   })();
 </script>
 
