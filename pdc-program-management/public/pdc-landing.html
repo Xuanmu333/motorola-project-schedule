@@ -912,7 +912,7 @@
 </script>
 
 <script>
-  /* --- 顶部导航:Home / Database / Function / Toolbox / AI Agent / Admin --- */
+  /* --- 顶部导航:Home / Database / Function / Toolbox / AI Assistant / Admin --- */
   (function () {
     var GROUPS = [
       { label: 'Database', items: [
@@ -1012,21 +1012,19 @@
         })
         .catch(function () {});
     }
-    function addAiAgent(email) {
-      if (String(email || '').toLowerCase() !== 'yuanyl10@motorola.com') return;
+    function addAiAssistant() {
       var ai = document.createElement('button');
       ai.type = 'button';
       ai.className = 'lnd-nav-btn';
-      ai.textContent = 'AI Agent';
-      ai.addEventListener('click', function () { window.dispatchEvent(new CustomEvent('pdc-assistant:open')); });
+      ai.textContent = 'AI Assistant';
       bindAuxHover(ai);
       container.appendChild(ai);
     }
+    addAiAssistant();
     fetch('/api/me', { credentials: 'same-origin', cache: 'no-store' })
       .then(function (response) { return response.ok ? response.json() : null; })
       .then(function (me) {
         if (!me) return;
-        addAiAgent(me.email);
         addAdmin(me.role);
         requestAnimationFrame(restorePill);
       })
@@ -1035,7 +1033,5 @@
     requestAnimationFrame(restorePill);
   })();
 </script>
-<script src="/pdc-assistant.js" defer></script>
-
 </body>
 </html>

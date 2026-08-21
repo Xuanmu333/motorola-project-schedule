@@ -11,9 +11,9 @@ https://console.cloud.google.com/apis/credentials
 ## 2. 配置 OAuth consent screen(首次需配置)
 
 1. 左侧 **OAuth consent screen** → **Create**
-2. User type:
-   - 选 **Internal**(组织内 Google 账号可登录,无需测试用户;若选项不可用则选 External)
-   - 若选 **External**:需在下方 "Test users" 添加测试账号 `yuanyl10@motorola.com`
+2. Audience / User type:
+   - 系统需要同时支持 `@motorola.com` 和 `@lenovo.com`。如果两种邮箱不属于同一个 Google Workspace 组织，必须选 **External**；选择 **Internal** 会在 Google OAuth 层直接拒绝另一个组织的账号，代码中的邮箱白名单无法绕过。
+   - 若应用仍处于 Testing，需要把实际测试账号加入 **Test users**；准备正式给同事使用时再按公司合规要求发布到 Production。
 3. App name:`PDC Program Management`
 4. User support email / Developer contact:`yuanyl10@motorola.com`
 5. Save

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { CheckCircle, Clock, Key, ShieldCheck, UserGear, XCircle } from "@phosphor-icons/react";
+import { CheckCircle, Clock, ShieldCheck, UserGear, XCircle } from "@phosphor-icons/react";
 import { ACCESS_PAGES } from "@/lib/access-pages";
 
 type Status = "Pending" | "Approved" | "Denied";
@@ -10,14 +10,6 @@ interface RequestRow {
   row: number; timestamp: string; name: string; email: string; department: string;
   reason: string; status: Status; page: string; permission: "view" | "edit";
   role: Role; reviewer: string; reviewedAt: string;
-}
-
-interface AiSettings {
-  configured: boolean;
-  source: "environment" | "secret-manager" | null;
-  baseUrl: string;
-  model: string;
-  secretManagerReady: boolean;
 }
 
 const pageLabels = new Map(ACCESS_PAGES.map((page) => [page.id, page.label]));
@@ -33,13 +25,6 @@ export default function AdminPage() {
   const [editing, setEditing] = useState<RequestRow | null>(null);
   const [editPage, setEditPage] = useState("");
   const [editPermission, setEditPermission] = useState<"view" | "edit">("view");
-  const [aiSettings, setAiSettings] = useState<AiSettings | null>(null);
-  const [aiKey, setAiKey] = useState("");
-  const [aiBaseUrl, setAiBaseUrl] = useState("https://llmapi.lenovo.com/v1");
-  const [aiModel, setAiModel] = useState("DeepSeek-V4-Flash-0731");
-  const [aiBusy, setAiBusy] = useState(false);
-  const [aiNotice, setAiNotice] = useState("");
-  const [aiError, setAiError] = useState("");
 
   const load = useCallback(async () => {
     const response = await fetch("/api/admin/access-requests", { cache: "no-store" });
@@ -61,19 +46,6 @@ export default function AdminPage() {
       })
       .catch((e) => setError(e.message));
   }, []);
-
-  useEffect(() => {
-    if (role !== "super_admin") return;
-    fetch("/api/admin/ai-settings", { cache: "no-store" })
-      .then(async (response) => ({ response, payload: await response.json() }))
-      .then(({ response, payload }) => {
-        if (!response.ok) throw new Error(payload.error || "Unable to load AI settings");
-        setAiSettings(payload);
-        setAiBaseUrl(payload.baseUrl);
-        setAiModel(payload.model);
-      })
-      .catch((e) => setAiError(e instanceof Error ? e.message : "Unable to load AI settings"));
-  }, [role]);
 
   useEffect(() => {
     if (!editing) return;
@@ -154,33 +126,6 @@ export default function AdminPage() {
     await updateAdministrator(adminEmail, true);
   }
 
-  async function saveAiSettings(event: React.FormEvent) {
-    event.preventDefault();
-    setAiBusy(true); setAiError(""); setAiNotice("");
-    try {
-      const response = await fetch("/api/admin/ai-settings", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ apiKey: aiKey, baseUrl: aiBaseUrl, model: aiModel }),
-      });
-      const payload = await response.json();
-      if (!response.ok) throw new Error(payload.error || "AI configuration update failed");
-      setAiKey("");
-      setAiSettings((current) => ({
-        configured: true,
-        source: "secret-manager",
-        baseUrl: payload.baseUrl,
-        model: payload.model,
-        secretManagerReady: current?.secretManagerReady ?? true,
-      }));
-      setAiNotice("AI configuration saved securely.");
-    } catch (e) {
-      setAiError(e instanceof Error ? e.message : "AI configuration update failed");
-    } finally {
-      setAiBusy(false);
-    }
-  }
-
   return (
     <div className="mx-auto w-full max-w-[1440px] px-6 py-8 sm:px-8 lg:px-12">
       <div className="flex flex-col justify-between gap-5 sm:flex-row sm:items-end">
@@ -190,7 +135,6 @@ export default function AdminPage() {
           <p className="mt-2 text-[14px] text-[#7A88A0]">Review page-level access and editing permissions from one place.</p>
         </div>
         <div className="flex w-fit items-center gap-2">
-          {role === "super_admin" && <button type="button" onClick={() => document.getElementById("ai-settings")?.scrollIntoView({ behavior: "smooth", block: "center" })} className="inline-flex items-center gap-2 rounded-full border border-[#0066FF]/15 bg-[#0066FF]/[0.06] px-3.5 py-2 text-[12px] font-medium text-[#0758D5]"><Key size={16} weight="fill" />AI settings</button>}
           <span className="inline-flex items-center gap-2 rounded-full border border-black/[0.06] bg-white px-3.5 py-2 text-[12px] font-medium text-[#40506B] shadow-sm">
             <ShieldCheck size={17} weight="fill" className="text-[#0066FF]" />
             {role === "super_admin" ? "Super administrator" : "Administrator"}
@@ -248,40 +192,6 @@ export default function AdminPage() {
           </table>
         </div>
       </section>
-
-      {role === "super_admin" && (
-        <section id="ai-settings" className="mt-5 scroll-mt-28 rounded-[24px] border border-black/[0.06] bg-white p-5 shadow-[0_22px_70px_-55px_rgba(11,18,32,0.35)]">
-          <div className="flex items-start justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <div className="grid h-10 w-10 place-items-center rounded-xl bg-[#0066FF]/[0.08] text-[#0066FF]"><Key size={21} weight="fill" /></div>
-              <div>
-                <h2 className="text-[14px] font-semibold text-[#172238]">PDC Assistant configuration</h2>
-                <p className="mt-0.5 text-[12px] text-[#8290A6]">Super administrators only · API key is stored in Google Secret Manager.</p>
-              </div>
-            </div>
-            <span className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold ${aiSettings?.configured ? "bg-[#19A86B]/[0.09] text-[#148259]" : "bg-[#F5A524]/[0.10] text-[#A66A09]"}`}>
-              {aiSettings?.configured ? "Configured" : "Not configured"}
-            </span>
-          </div>
-
-          <form onSubmit={saveAiSettings} className="mt-5 grid gap-3 lg:grid-cols-[1.15fr_1fr_1fr_auto] lg:items-end">
-            <label className="block text-[12px] font-medium text-[#53617A]">API key
-              <input required type="password" autoComplete="new-password" value={aiKey} onChange={(event) => setAiKey(event.target.value)} placeholder={aiSettings?.configured ? "Enter a new key to replace the current one" : "Enter API key"} className="mt-2 h-11 w-full rounded-xl border border-black/[0.09] bg-white px-3 text-[13px] text-[#172238] outline-none placeholder:text-[#A4ADBD] focus:border-[#0066FF]/45 focus:ring-4 focus:ring-[#0066FF]/[0.08]" />
-            </label>
-            <label className="block text-[12px] font-medium text-[#53617A]">Base URL
-              <input required type="url" value={aiBaseUrl} onChange={(event) => setAiBaseUrl(event.target.value)} className="mt-2 h-11 w-full rounded-xl border border-black/[0.09] bg-white px-3 text-[13px] text-[#172238] outline-none focus:border-[#0066FF]/45 focus:ring-4 focus:ring-[#0066FF]/[0.08]" />
-            </label>
-            <label className="block text-[12px] font-medium text-[#53617A]">Model
-              <input required value={aiModel} onChange={(event) => setAiModel(event.target.value)} className="mt-2 h-11 w-full rounded-xl border border-black/[0.09] bg-white px-3 text-[13px] text-[#172238] outline-none focus:border-[#0066FF]/45 focus:ring-4 focus:ring-[#0066FF]/[0.08]" />
-            </label>
-            <button type="submit" disabled={aiBusy || !aiSettings?.secretManagerReady} className="h-11 rounded-xl bg-[#0B1220] px-5 text-[12px] font-medium text-white disabled:cursor-not-allowed disabled:opacity-45">{aiBusy ? "Saving…" : "Save securely"}</button>
-          </form>
-
-          {aiSettings && !aiSettings.secretManagerReady && <p className="mt-3 rounded-xl border border-[#F5A524]/20 bg-[#FFF9EC] px-3.5 py-2.5 text-[12px] text-[#8A5A0A]">Secret Manager resource is not configured. Deploy once with the updated deployment script before saving here.</p>}
-          {aiNotice && <p role="status" className="mt-3 rounded-xl border border-[#19A86B]/20 bg-[#F0FBF6] px-3.5 py-2.5 text-[12px] text-[#148259]">{aiNotice}</p>}
-          {aiError && <p role="alert" className="mt-3 rounded-xl border border-[#E5484D]/20 bg-[#FFF4F4] px-3.5 py-2.5 text-[12px] text-[#B4232A]">{aiError}</p>}
-        </section>
-      )}
 
       {role === "super_admin" && (
         <section className="mt-5 rounded-[24px] border border-black/[0.06] bg-white p-5">

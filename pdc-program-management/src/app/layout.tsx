@@ -1,6 +1,5 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
-import Script from "next/script";
 import Providers from "./providers";
 import TopNav from "@/components/TopNav";
 import PageAccessGate from "@/components/PageAccessGate";
@@ -29,7 +28,6 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             <main className="min-h-screen overflow-x-auto bg-[#fafafa] pt-[72px]">
               <PageAccessGate>{children}</PageAccessGate>
             </main>
-            <Script src="/pdc-assistant.js" strategy="afterInteractive" />
           </RoadmapControlsProvider>
         </Providers>
       </body>

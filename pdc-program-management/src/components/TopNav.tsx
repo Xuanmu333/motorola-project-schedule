@@ -184,7 +184,6 @@ export default function TopNav() {
     : activeGroup ?? "home";
   const pillTarget = hovered ?? activeTopLevel;
   const canSeeAdmin = viewer.role === "admin" || viewer.role === "super_admin";
-  const canSeeAi = viewer.email?.toLowerCase() === "yuanyl10@motorola.com";
 
   useEffect(() => {
     fetch("/api/me", { cache: "no-store" })
@@ -203,10 +202,6 @@ export default function TopNav() {
       })
       .catch(() => {});
   }, [pathname]);
-
-  function openAiAssistant() {
-    window.dispatchEvent(new CustomEvent("pdc-assistant:open"));
-  }
 
   // 点击外部关闭下拉 + Esc 关闭下拉/抽屉
   useEffect(() => {
@@ -390,16 +385,15 @@ export default function TopNav() {
                 </div>
               );
             })}
-            {canSeeAi && <button
-              type="button"
-              onClick={openAiAssistant}
+            <span
+              aria-disabled="true"
               onMouseEnter={() => setHovered("ai")}
               onMouseLeave={() => setHovered(null)}
-              className={`relative rounded-full px-4 py-2.5 text-[14px] font-medium transition-colors duration-150 ${pillTarget === "ai" ? "text-white" : "text-[#0B1220]"}`}
+              className={`relative cursor-default rounded-full px-4 py-2.5 text-[14px] font-medium transition-colors duration-150 ${pillTarget === "ai" ? "text-white" : "text-[#0B1220]"}`}
             >
               {pillTarget === "ai" && <motion.span layoutId="topnav-active-pill" className="absolute inset-0 rounded-full bg-[#0B1220]" transition={{ type: "spring", stiffness: 550, damping: 42 }} />}
-              <span className="relative z-10">AI Agent</span>
-            </button>}
+              <span className="relative z-10">AI Assistant</span>
+            </span>
             {canSeeAdmin && <Link
               href="/admin"
               onMouseEnter={() => setHovered("admin")}
@@ -521,7 +515,7 @@ export default function TopNav() {
                   </div>
                 );
               })}
-              {canSeeAi && <button type="button" onClick={() => { openAiAssistant(); setMobileOpen(false); }} className="mt-6 flex w-full items-center rounded-xl bg-[#F2F5FA] px-3 py-2.5 text-left text-[14px] font-medium text-[#0B1220]">AI Agent</button>}
+              <span aria-disabled="true" className="mt-6 flex w-full cursor-default items-center rounded-xl bg-[#F2F5FA] px-3 py-2.5 text-left text-[14px] font-medium text-[#0B1220]">AI Assistant</span>
               {canSeeAdmin && <Link href="/admin" onClick={() => setMobileOpen(false)} className="relative mt-3 flex items-center rounded-xl bg-[#0B1220] px-3 py-2.5 text-[14px] font-medium text-white">
                 Admin
                 {pendingCount > 0 && <span className="ml-auto grid h-[19px] min-w-[19px] place-items-center rounded-full bg-[#E5484D] px-1 text-[10px] font-bold text-white">{pendingCount > 99 ? "99+" : pendingCount}</span>}

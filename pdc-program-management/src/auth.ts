@@ -7,12 +7,30 @@ import { HttpsProxyAgent } from "https-proxy-agent";
 /**
  * 内网直连 Google 不可达(内网机器无外网 HTTPS),
  * 公司 PAC 代理 `10.99.93.35:8080` 只在浏览器生效,Node fetch 不读 HTTPS_PROXY。
- * 当设置 HTTPS_PROXY 时,把所有外网 https 请求走代理,内网/本地请求走默认 fetch。
+ * 当设置 HTTPS_PROXY 时,外网 https 请求走代理；NO_PROXY 命中的地址保持直连。
  * 未设置时整体回退,行为不变。
  */
 function makeProxyFetch(): typeof fetch | undefined {
   const proxyUrl = process.env.HTTPS_PROXY ?? process.env.HTTP_PROXY;
   if (!proxyUrl) return undefined;
+
+  const noProxyRules = (process.env.NO_PROXY ?? process.env.no_proxy ?? "")
+    .split(",")
+    .map((rule) => rule.trim().toLowerCase())
+    .filter(Boolean);
+
+  function bypassesProxy(url: URL): boolean {
+    const hostname = url.hostname.toLowerCase();
+    const port = url.port || (url.protocol === "https:" ? "443" : "80");
+    return noProxyRules.some((rawRule) => {
+      if (rawRule === "*") return true;
+      const [rawHost, rulePort] = rawRule.split(":");
+      if (rulePort && rulePort !== port) return false;
+      const host = rawHost.replace(/^\./, "");
+      return hostname === host || hostname.endsWith(`.${host}`);
+    });
+  }
+
   return (async (input: any, init?: any) => {
     const urlStr =
       typeof input === "string" ? input :
@@ -20,7 +38,7 @@ function makeProxyFetch(): typeof fetch | undefined {
       input?.url ?? "";
     let url: URL;
     try { url = new URL(urlStr); } catch { return fetch(input, init); }
-    if (url.protocol !== "https:") return fetch(input, init);
+    if (url.protocol !== "https:" || bypassesProxy(url)) return fetch(input, init);
 
     const agent = new HttpsProxyAgent(proxyUrl);
     return new Promise<Response>((resolve, reject) => {
