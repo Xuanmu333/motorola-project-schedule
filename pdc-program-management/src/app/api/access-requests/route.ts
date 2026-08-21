@@ -5,6 +5,7 @@ import { isAccessPageId, type AccessPermission } from "@/lib/access-pages";
 export const dynamic = "force-dynamic";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const ALLOWED_EMAIL_DOMAINS = new Set(["motorola.com", "lenovo.com"]);
 
 /** 简单速率限制:每 IP 每分钟最多 10 次(内存 Map,防脚本刷表) */
 const RATE_LIMIT = { windowMs: 60_000, max: 10 };
@@ -62,6 +63,10 @@ export async function POST(req: Request) {
   }
   if (!EMAIL_RE.test(email) || email.length > 150) {
     return NextResponse.json({ error: "邮箱格式不正确" }, { status: 400 });
+  }
+  const emailDomain = email.split("@").pop() ?? "";
+  if (!ALLOWED_EMAIL_DOMAINS.has(emailDomain)) {
+    return NextResponse.json({ error: "仅支持 @motorola.com 或 @lenovo.com 邮箱申请" }, { status: 400 });
   }
   if (!reason || reason.length > 500) {
     return NextResponse.json({ error: "请填写申请原因(≤500 字符)" }, { status: 400 });

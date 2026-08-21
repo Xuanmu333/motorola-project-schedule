@@ -6,8 +6,6 @@ import { usePathname } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import { NAV_GROUPS, resolveNav } from "@/lib/nav";
 import { useRoadmapControls, ALL, UNCATEGORIZED } from "@/lib/roadmap-controls";
-import { pageIdFromPath } from "@/lib/access-pages";
-import { ShieldCheck } from "@phosphor-icons/react";
 
 /** 通用筛选下拉:白色圆角面板 + 动画,与导航栏下拉风格一致 */
 function FilterSelect({
@@ -172,34 +170,43 @@ export default function TopNav() {
 
   const [openGroup, setOpenGroup] = useState<string | null>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [viewer, setViewer] = useState<{ email: string | null; role: "user" | "admin" | "super_admin" }>({ email: null, role: "user" });
+  const [pendingCount, setPendingCount] = useState(0);
   // 鼠标悬停的导航组(黑胶囊平滑跟随)
   const [hovered, setHovered] = useState<string | null>(null);
-  const [access, setAccess] = useState<{ email: string | null; role: string; accessiblePages: string[] } | null>(null);
 
   const rootRef = useRef<HTMLDivElement>(null);
   const closeTimer = useRef<number | null>(null);
 
-  useEffect(() => {
-    fetch("/api/me", { cache: "no-store" })
-      .then((response) => response.json())
-      .then((payload) => setAccess(payload))
-      .catch(() => setAccess(null));
-  }, [pathname]);
-
-  const visibleGroups = NAV_GROUPS.map((group) => ({
-    ...group,
-    items: access?.email
-      ? group.items.filter((item) => {
-          const id = pageIdFromPath(item.path);
-          return id ? access.accessiblePages.includes(id) : true;
-        })
-      : group.items,
-  })).filter((group) => group.items.length > 0);
-  const isAdministrator = access?.role === "admin" || access?.role === "super_admin";
+  const visibleGroups = NAV_GROUPS;
   const activeTopLevel = pathname.startsWith("/admin")
     ? "admin"
     : activeGroup ?? "home";
   const pillTarget = hovered ?? activeTopLevel;
+  const canSeeAdmin = viewer.role === "admin" || viewer.role === "super_admin";
+  const canSeeAi = viewer.email?.toLowerCase() === "yuanyl10@motorola.com";
+
+  useEffect(() => {
+    fetch("/api/me", { cache: "no-store" })
+      .then(async (response) => response.ok ? response.json() : null)
+      .then((me) => {
+        if (!me) return;
+        const next = { email: typeof me.email === "string" ? me.email : null, role: me.role as "user" | "admin" | "super_admin" };
+        setViewer(next);
+        if (next.role !== "admin" && next.role !== "super_admin") return;
+        return fetch("/api/admin/access-requests", { cache: "no-store" })
+          .then(async (response) => response.ok ? response.json() : null)
+          .then((payload) => {
+            const rows = Array.isArray(payload?.requests) ? payload.requests : [];
+            setPendingCount(rows.filter((item: { status?: string }) => item.status === "Pending").length);
+          });
+      })
+      .catch(() => {});
+  }, [pathname]);
+
+  function openAiAssistant() {
+    window.dispatchEvent(new CustomEvent("pdc-assistant:open"));
+  }
 
   // 点击外部关闭下拉 + Esc 关闭下拉/抽屉
   useEffect(() => {
@@ -383,27 +390,34 @@ export default function TopNav() {
                 </div>
               );
             })}
-            {isAdministrator && (
-              <Link
-                href="/admin"
-                onMouseEnter={() => setHovered("admin")}
-                onMouseLeave={() => setHovered(null)}
-                className={`relative flex items-center gap-1.5 rounded-full px-4 py-2.5 text-[14px] font-medium transition-colors duration-150 ${
-                  pillTarget === "admin" ? "text-white" : "text-[#0B1220]"
-                }`}
-              >
-                {pillTarget === "admin" && (
-                  <motion.span
-                    layoutId="topnav-active-pill"
-                    className="absolute inset-0 rounded-full bg-[#0B1220]"
-                    transition={{ type: "spring", stiffness: 550, damping: 42 }}
-                  />
-                )}
-                <span className="relative z-10 flex items-center gap-1.5">
-                  <ShieldCheck size={16} weight="fill" /> Admin
-                </span>
-              </Link>
-            )}
+            {canSeeAi && <button
+              type="button"
+              onClick={openAiAssistant}
+              onMouseEnter={() => setHovered("ai")}
+              onMouseLeave={() => setHovered(null)}
+              className={`relative rounded-full px-4 py-2.5 text-[14px] font-medium transition-colors duration-150 ${pillTarget === "ai" ? "text-white" : "text-[#0B1220]"}`}
+            >
+              {pillTarget === "ai" && <motion.span layoutId="topnav-active-pill" className="absolute inset-0 rounded-full bg-[#0B1220]" transition={{ type: "spring", stiffness: 550, damping: 42 }} />}
+              <span className="relative z-10">AI Agent</span>
+            </button>}
+            {canSeeAdmin && <Link
+              href="/admin"
+              onMouseEnter={() => setHovered("admin")}
+              onMouseLeave={() => setHovered(null)}
+              className={`relative rounded-full px-4 py-2.5 text-[14px] font-medium transition-colors duration-150 ${
+                pillTarget === "admin" ? "text-white" : "text-[#0B1220]"
+              }`}
+            >
+              {pillTarget === "admin" && (
+                <motion.span
+                  layoutId="topnav-active-pill"
+                  className="absolute inset-0 rounded-full bg-[#0B1220]"
+                  transition={{ type: "spring", stiffness: 550, damping: 42 }}
+                />
+              )}
+              <span className="relative z-10">Admin</span>
+              {pendingCount > 0 && <span aria-label={`${pendingCount} pending requests`} className="absolute right-0 top-0 z-20 grid h-[17px] min-w-[17px] -translate-y-1/4 translate-x-1/4 place-items-center rounded-full bg-[#E5484D] px-1 text-[9px] font-bold leading-none text-white ring-2 ring-white">{pendingCount > 99 ? "99+" : pendingCount}</span>}
+            </Link>}
           </div>
         </nav>
 
@@ -507,11 +521,11 @@ export default function TopNav() {
                   </div>
                 );
               })}
-              {isAdministrator && (
-                <Link href="/admin" onClick={() => setMobileOpen(false)} className="mt-6 flex items-center gap-2 rounded-xl bg-[#0B1220] px-3 py-2.5 text-[14px] font-medium text-white">
-                  <ShieldCheck size={17} weight="fill" /> Access Administration
-                </Link>
-              )}
+              {canSeeAi && <button type="button" onClick={() => { openAiAssistant(); setMobileOpen(false); }} className="mt-6 flex w-full items-center rounded-xl bg-[#F2F5FA] px-3 py-2.5 text-left text-[14px] font-medium text-[#0B1220]">AI Agent</button>}
+              {canSeeAdmin && <Link href="/admin" onClick={() => setMobileOpen(false)} className="relative mt-3 flex items-center rounded-xl bg-[#0B1220] px-3 py-2.5 text-[14px] font-medium text-white">
+                Admin
+                {pendingCount > 0 && <span className="ml-auto grid h-[19px] min-w-[19px] place-items-center rounded-full bg-[#E5484D] px-1 text-[10px] font-bold text-white">{pendingCount > 99 ? "99+" : pendingCount}</span>}
+              </Link>}
             </motion.aside>
           </>
         )}

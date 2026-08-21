@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { CheckCircle, Clock, ShieldCheck, UserGear, XCircle } from "@phosphor-icons/react";
+import { CheckCircle, Clock, Key, ShieldCheck, UserGear, XCircle } from "@phosphor-icons/react";
 import { ACCESS_PAGES } from "@/lib/access-pages";
 
 type Status = "Pending" | "Approved" | "Denied";
@@ -10,6 +10,14 @@ interface RequestRow {
   row: number; timestamp: string; name: string; email: string; department: string;
   reason: string; status: Status; page: string; permission: "view" | "edit";
   role: Role; reviewer: string; reviewedAt: string;
+}
+
+interface AiSettings {
+  configured: boolean;
+  source: "environment" | "secret-manager" | null;
+  baseUrl: string;
+  model: string;
+  secretManagerReady: boolean;
 }
 
 const pageLabels = new Map(ACCESS_PAGES.map((page) => [page.id, page.label]));
@@ -22,6 +30,16 @@ export default function AdminPage() {
   const [busyRow, setBusyRow] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [adminEmail, setAdminEmail] = useState("");
+  const [editing, setEditing] = useState<RequestRow | null>(null);
+  const [editPage, setEditPage] = useState("");
+  const [editPermission, setEditPermission] = useState<"view" | "edit">("view");
+  const [aiSettings, setAiSettings] = useState<AiSettings | null>(null);
+  const [aiKey, setAiKey] = useState("");
+  const [aiBaseUrl, setAiBaseUrl] = useState("https://llmapi.lenovo.com/v1");
+  const [aiModel, setAiModel] = useState("DeepSeek-V4-Flash-0731");
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiNotice, setAiNotice] = useState("");
+  const [aiError, setAiError] = useState("");
 
   const load = useCallback(async () => {
     const response = await fetch("/api/admin/access-requests", { cache: "no-store" });
@@ -29,6 +47,7 @@ export default function AdminPage() {
     if (!response.ok) throw new Error(payload.error || "Unable to load requests");
     setRequests(payload.requests);
     setRole(payload.role);
+    setError(payload.warning || "");
   }, []);
 
   useEffect(() => {
@@ -38,9 +57,32 @@ export default function AdminPage() {
         if (!response.ok) throw new Error(payload.error || "Unable to load requests");
         setRequests(payload.requests);
         setRole(payload.role);
+        setError(payload.warning || "");
       })
       .catch((e) => setError(e.message));
   }, []);
+
+  useEffect(() => {
+    if (role !== "super_admin") return;
+    fetch("/api/admin/ai-settings", { cache: "no-store" })
+      .then(async (response) => ({ response, payload: await response.json() }))
+      .then(({ response, payload }) => {
+        if (!response.ok) throw new Error(payload.error || "Unable to load AI settings");
+        setAiSettings(payload);
+        setAiBaseUrl(payload.baseUrl);
+        setAiModel(payload.model);
+      })
+      .catch((e) => setAiError(e instanceof Error ? e.message : "Unable to load AI settings"));
+  }, [role]);
+
+  useEffect(() => {
+    if (!editing) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && busyRow === null) setEditing(null);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [busyRow, editing]);
 
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -72,6 +114,31 @@ export default function AdminPage() {
     finally { setBusyRow(null); }
   }
 
+  function openPermissionEditor(item: RequestRow) {
+    setError("");
+    setEditing(item);
+    setEditPage(item.page);
+    setEditPermission(item.permission);
+  }
+
+  async function savePermission(event: React.FormEvent) {
+    event.preventDefault();
+    if (!editing) return;
+    setBusyRow(editing.row); setError("");
+    try {
+      const response = await fetch("/api/admin/access-requests", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ row: editing.row, action: "update", page: editPage, permission: editPermission }),
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error || "Permission update failed");
+      setEditing(null);
+      await load();
+    } catch (e) { setError(e instanceof Error ? e.message : "Permission update failed"); }
+    finally { setBusyRow(null); }
+  }
+
   async function updateAdministrator(email: string, enabled: boolean) {
     setError("");
     const response = await fetch("/api/admin/roles", {
@@ -87,6 +154,33 @@ export default function AdminPage() {
     await updateAdministrator(adminEmail, true);
   }
 
+  async function saveAiSettings(event: React.FormEvent) {
+    event.preventDefault();
+    setAiBusy(true); setAiError(""); setAiNotice("");
+    try {
+      const response = await fetch("/api/admin/ai-settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ apiKey: aiKey, baseUrl: aiBaseUrl, model: aiModel }),
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error || "AI configuration update failed");
+      setAiKey("");
+      setAiSettings((current) => ({
+        configured: true,
+        source: "secret-manager",
+        baseUrl: payload.baseUrl,
+        model: payload.model,
+        secretManagerReady: current?.secretManagerReady ?? true,
+      }));
+      setAiNotice("AI configuration saved securely.");
+    } catch (e) {
+      setAiError(e instanceof Error ? e.message : "AI configuration update failed");
+    } finally {
+      setAiBusy(false);
+    }
+  }
+
   return (
     <div className="mx-auto w-full max-w-[1440px] px-6 py-8 sm:px-8 lg:px-12">
       <div className="flex flex-col justify-between gap-5 sm:flex-row sm:items-end">
@@ -95,10 +189,13 @@ export default function AdminPage() {
           <h1 className="mt-2 text-[32px] font-semibold tracking-[-0.035em] text-[#0B1220]">Approval center</h1>
           <p className="mt-2 text-[14px] text-[#7A88A0]">Review page-level access and editing permissions from one place.</p>
         </div>
-        <span className="inline-flex w-fit items-center gap-2 rounded-full border border-black/[0.06] bg-white px-3.5 py-2 text-[12px] font-medium text-[#40506B] shadow-sm">
-          <ShieldCheck size={17} weight="fill" className="text-[#0066FF]" />
-          {role === "super_admin" ? "Super administrator" : "Administrator"}
-        </span>
+        <div className="flex w-fit items-center gap-2">
+          {role === "super_admin" && <button type="button" onClick={() => document.getElementById("ai-settings")?.scrollIntoView({ behavior: "smooth", block: "center" })} className="inline-flex items-center gap-2 rounded-full border border-[#0066FF]/15 bg-[#0066FF]/[0.06] px-3.5 py-2 text-[12px] font-medium text-[#0758D5]"><Key size={16} weight="fill" />AI settings</button>}
+          <span className="inline-flex items-center gap-2 rounded-full border border-black/[0.06] bg-white px-3.5 py-2 text-[12px] font-medium text-[#40506B] shadow-sm">
+            <ShieldCheck size={17} weight="fill" className="text-[#0066FF]" />
+            {role === "super_admin" ? "Super administrator" : "Administrator"}
+          </span>
+        </div>
       </div>
 
       <section className="mt-7 grid gap-3 sm:grid-cols-3">
@@ -135,7 +232,7 @@ export default function AdminPage() {
                 <tr key={item.row} className="border-b border-black/[0.05] last:border-0">
                   <td className="px-5 py-4"><p className="text-[13px] font-medium text-[#172238]">{item.name || "—"}</p><p className="mt-0.5 text-[12px] text-[#8290A6]">{item.email}</p></td>
                   <td className="px-4 py-4 text-[13px] text-[#40506B]">{item.page === "*" ? "All pages" : pageLabels.get(item.page) ?? item.page}</td>
-                  <td className="px-4 py-4"><span className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${item.permission === "edit" ? "bg-[#0066FF]/[0.08] text-[#0758D5]" : "bg-[#EEF1F6] text-[#53617A]"}`}>{item.permission === "edit" ? "Edit" : "View"}</span></td>
+                  <td className="px-4 py-4"><button type="button" onClick={() => openPermissionEditor(item)} aria-label={`Edit ${item.name || item.email} permission`} className={`rounded-full px-2.5 py-1 text-[11px] font-semibold outline-none transition-[transform,box-shadow] active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-[#0066FF]/35 ${item.permission === "edit" ? "bg-[#0066FF]/[0.08] text-[#0758D5] hover:shadow-sm" : "bg-[#EEF1F6] text-[#53617A] hover:shadow-sm"}`}>{item.permission === "edit" ? "Edit" : "View"}</button></td>
                   <td className="max-w-[320px] px-4 py-4 text-[12px] leading-5 text-[#697890]">{item.reason || "—"}</td>
                   <td className="px-4 py-4"><span className="text-[12px] font-medium text-[#53617A]">{item.status}</span></td>
                   <td className="px-5 py-4 text-right">
@@ -153,6 +250,40 @@ export default function AdminPage() {
       </section>
 
       {role === "super_admin" && (
+        <section id="ai-settings" className="mt-5 scroll-mt-28 rounded-[24px] border border-black/[0.06] bg-white p-5 shadow-[0_22px_70px_-55px_rgba(11,18,32,0.35)]">
+          <div className="flex items-start justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="grid h-10 w-10 place-items-center rounded-xl bg-[#0066FF]/[0.08] text-[#0066FF]"><Key size={21} weight="fill" /></div>
+              <div>
+                <h2 className="text-[14px] font-semibold text-[#172238]">PDC Assistant configuration</h2>
+                <p className="mt-0.5 text-[12px] text-[#8290A6]">Super administrators only · API key is stored in Google Secret Manager.</p>
+              </div>
+            </div>
+            <span className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold ${aiSettings?.configured ? "bg-[#19A86B]/[0.09] text-[#148259]" : "bg-[#F5A524]/[0.10] text-[#A66A09]"}`}>
+              {aiSettings?.configured ? "Configured" : "Not configured"}
+            </span>
+          </div>
+
+          <form onSubmit={saveAiSettings} className="mt-5 grid gap-3 lg:grid-cols-[1.15fr_1fr_1fr_auto] lg:items-end">
+            <label className="block text-[12px] font-medium text-[#53617A]">API key
+              <input required type="password" autoComplete="new-password" value={aiKey} onChange={(event) => setAiKey(event.target.value)} placeholder={aiSettings?.configured ? "Enter a new key to replace the current one" : "Enter API key"} className="mt-2 h-11 w-full rounded-xl border border-black/[0.09] bg-white px-3 text-[13px] text-[#172238] outline-none placeholder:text-[#A4ADBD] focus:border-[#0066FF]/45 focus:ring-4 focus:ring-[#0066FF]/[0.08]" />
+            </label>
+            <label className="block text-[12px] font-medium text-[#53617A]">Base URL
+              <input required type="url" value={aiBaseUrl} onChange={(event) => setAiBaseUrl(event.target.value)} className="mt-2 h-11 w-full rounded-xl border border-black/[0.09] bg-white px-3 text-[13px] text-[#172238] outline-none focus:border-[#0066FF]/45 focus:ring-4 focus:ring-[#0066FF]/[0.08]" />
+            </label>
+            <label className="block text-[12px] font-medium text-[#53617A]">Model
+              <input required value={aiModel} onChange={(event) => setAiModel(event.target.value)} className="mt-2 h-11 w-full rounded-xl border border-black/[0.09] bg-white px-3 text-[13px] text-[#172238] outline-none focus:border-[#0066FF]/45 focus:ring-4 focus:ring-[#0066FF]/[0.08]" />
+            </label>
+            <button type="submit" disabled={aiBusy || !aiSettings?.secretManagerReady} className="h-11 rounded-xl bg-[#0B1220] px-5 text-[12px] font-medium text-white disabled:cursor-not-allowed disabled:opacity-45">{aiBusy ? "Saving…" : "Save securely"}</button>
+          </form>
+
+          {aiSettings && !aiSettings.secretManagerReady && <p className="mt-3 rounded-xl border border-[#F5A524]/20 bg-[#FFF9EC] px-3.5 py-2.5 text-[12px] text-[#8A5A0A]">Secret Manager resource is not configured. Deploy once with the updated deployment script before saving here.</p>}
+          {aiNotice && <p role="status" className="mt-3 rounded-xl border border-[#19A86B]/20 bg-[#F0FBF6] px-3.5 py-2.5 text-[12px] text-[#148259]">{aiNotice}</p>}
+          {aiError && <p role="alert" className="mt-3 rounded-xl border border-[#E5484D]/20 bg-[#FFF4F4] px-3.5 py-2.5 text-[12px] text-[#B4232A]">{aiError}</p>}
+        </section>
+      )}
+
+      {role === "super_admin" && (
         <section className="mt-5 rounded-[24px] border border-black/[0.06] bg-white p-5">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-center gap-3"><div className="grid h-10 w-10 place-items-center rounded-xl bg-[#0066FF]/[0.08] text-[#0066FF]"><UserGear size={21} weight="fill" /></div><div><h2 className="text-[14px] font-semibold text-[#172238]">Administrator management</h2><p className="mt-0.5 text-[12px] text-[#8290A6]">Only super administrators can grant or remove this role.</p></div></div>
@@ -162,6 +293,45 @@ export default function AdminPage() {
             {administrators.map((email) => <div key={email} className="flex items-center gap-2 rounded-full bg-[#F2F5FA] py-1.5 pl-3 pr-1.5 text-[12px] text-[#40506B]"><span>{email}</span><button type="button" onClick={() => updateAdministrator(email, false)} className="rounded-full bg-white px-2 py-1 text-[10px] font-semibold text-[#A33A3F] shadow-sm">Remove</button></div>)}
           </div>}
         </section>
+      )}
+
+      {editing && (
+        <div className="fixed inset-0 z-[70] grid place-items-center px-5" role="presentation">
+          <button type="button" aria-label="Close permission editor" onClick={() => busyRow === null && setEditing(null)} className="absolute inset-0 bg-[#0B1220]/35" />
+          <form onSubmit={savePermission} role="dialog" aria-modal="true" aria-labelledby="permission-editor-title" className="relative w-full max-w-[460px] rounded-[22px] border border-white/60 bg-white p-6 shadow-[0_30px_90px_-28px_rgba(11,18,32,0.45)]">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[#0066FF]">Permission</p>
+                <h2 id="permission-editor-title" className="mt-1.5 text-[21px] font-semibold tracking-[-0.02em] text-[#0B1220]">Edit page access</h2>
+                <p className="mt-1 text-[12px] text-[#8290A6]">{editing.name || editing.email} · {editing.email}</p>
+              </div>
+              <button type="button" aria-label="Close" disabled={busyRow !== null} onClick={() => setEditing(null)} className="grid h-8 w-8 place-items-center rounded-full bg-[#F2F5FA] text-[19px] leading-none text-[#697890] transition-colors hover:bg-[#E8EDF5] disabled:opacity-50">&times;</button>
+            </div>
+
+            <label className="mt-5 block text-[12px] font-medium text-[#53617A]">Page
+              <select value={editPage} onChange={(event) => setEditPage(event.target.value)} className="mt-2 h-11 w-full rounded-xl border border-black/[0.09] bg-white px-3 text-[13px] text-[#172238] outline-none focus:border-[#0066FF]/45 focus:ring-4 focus:ring-[#0066FF]/[0.08]">
+                <option value="*">All pages</option>
+                {ACCESS_PAGES.map((page) => <option key={page.id} value={page.id}>{page.group} · {page.label}</option>)}
+              </select>
+            </label>
+
+            <fieldset className="mt-4">
+              <legend className="text-[12px] font-medium text-[#53617A]">Access level</legend>
+              <div className="mt-2 grid grid-cols-2 gap-2 rounded-xl bg-[#F2F5FA] p-1">
+                {(["view", "edit"] as const).map((permission) => (
+                  <button key={permission} type="button" onClick={() => setEditPermission(permission)} className={`rounded-lg px-3 py-2.5 text-[12px] font-medium transition-[background-color,color,box-shadow,transform] active:scale-[0.98] ${editPermission === permission ? "bg-white text-[#0B1220] shadow-sm" : "text-[#7A88A0] hover:text-[#40506B]"}`}>{permission === "view" ? "View" : "Edit"}</button>
+                ))}
+              </div>
+            </fieldset>
+
+            {error && <p role="alert" className="mt-4 rounded-xl border border-[#E5484D]/20 bg-[#FFF4F4] px-3.5 py-2.5 text-[12px] text-[#B4232A]">{error}</p>}
+
+            <div className="mt-6 flex justify-end gap-2">
+              <button type="button" disabled={busyRow !== null} onClick={() => setEditing(null)} className="rounded-xl border border-black/[0.08] px-4 py-2.5 text-[12px] font-medium text-[#53617A] disabled:opacity-50">Cancel</button>
+              <button type="submit" disabled={busyRow !== null} className="rounded-xl bg-[#0B1220] px-4 py-2.5 text-[12px] font-medium text-white disabled:opacity-50">{busyRow === editing.row ? "Saving…" : "Save changes"}</button>
+            </div>
+          </form>
+        </div>
       )}
     </div>
   );

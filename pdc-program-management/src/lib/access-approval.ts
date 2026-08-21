@@ -178,6 +178,27 @@ export async function reviewAccessRequest(
   invalidateAccessCache();
 }
 
+export async function updateAccessRequestScope(
+  row: number,
+  page: string,
+  permission: AccessPermission,
+  reviewer: string,
+): Promise<void> {
+  if (!Number.isInteger(row) || row < 2) throw new Error("无效的申请行");
+  const id = requireSpreadsheetId();
+  await getSheets().spreadsheets.values.batchUpdate({
+    spreadsheetId: id,
+    requestBody: {
+      valueInputOption: "RAW",
+      data: [
+        { range: `${REQUESTS_SHEET}!G${row}:H${row}`, values: [[page, permission]] },
+        { range: `${REQUESTS_SHEET}!J${row}:K${row}`, values: [[reviewer, new Date().toISOString()]] },
+      ],
+    },
+  });
+  invalidateAccessCache();
+}
+
 export async function setAdministrator(email: string, enabled: boolean, reviewer: string): Promise<void> {
   const normalized = email.trim().toLowerCase();
   if (!normalized) throw new Error("邮箱不能为空");

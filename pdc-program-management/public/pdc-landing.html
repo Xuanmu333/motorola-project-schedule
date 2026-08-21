@@ -166,6 +166,25 @@
   .lnd-nav-btn:hover {
     background: transparent;
   }
+  .lnd-nav-badge {
+    position: absolute;
+    z-index: 3;
+    top: 1px;
+    right: 1px;
+    display: grid;
+    min-width: 17px;
+    height: 17px;
+    place-items: center;
+    padding: 0 4px;
+    transform: translate(28%, -28%);
+    border: 2px solid #fff;
+    border-radius: 999px;
+    background: #E5484D;
+    color: #fff;
+    font-size: 9px;
+    font-weight: 700;
+    line-height: 1;
+  }
   .lnd-nav-btn.pill-target,
   .lnd-nav-group.open .lnd-nav-btn {
     color: #fff;
@@ -274,9 +293,13 @@
     display: flex;
     gap: 16px;
     margin-top: 44px;
+    width: min(100%, 376px);
   }
   .actions .btn {
+    box-sizing: border-box;
     flex: 0 0 180px;
+    width: 180px;
+    max-width: 180px;
     text-align: center;
     padding-left: 24px;
     padding-right: 24px;
@@ -287,6 +310,16 @@
   .actions form .btn {
     width: 100%;
     display: block;
+  }
+  .actions .btn-account {
+    box-sizing: border-box;
+    flex: 0 0 180px;
+    width: 180px;
+    min-width: 0;
+    max-width: 180px;
+    padding-left: 12px;
+    padding-right: 12px;
+    font-size: 14px;
   }
   .btn {
     font-family: var(--font);
@@ -555,7 +588,7 @@
             <input name="name" type="text" maxlength="100" required placeholder="Your name">
           </label>
           <label>Work Email
-            <input name="email" type="email" maxlength="150" required placeholder="you@motorola.com">
+            <input name="email" type="email" maxlength="150" required placeholder="you@motorola.com or you@lenovo.com">
           </label>
           <label>Department
             <input name="department" type="text" maxlength="100" placeholder="e.g. Engineering">
@@ -622,7 +655,7 @@
             var lf = document.getElementById('login-form');
             if (lf) {
               lf.outerHTML =
-                '<a class="btn btn-primary" style="flex:1 1 0;text-align:center;pointer-events:none;" title="' +
+                '<a class="btn btn-primary btn-account" style="text-align:center;pointer-events:none;" title="' +
                 s.user.email + '">' + s.user.email + '</a>';
             }
             // 已登录后仍保留 Request Access,方便申请其他页面或升级为编辑权限
@@ -879,7 +912,7 @@
 </script>
 
 <script>
-  /* --- 顶部导航:Home / Database / Function / Toolbox / Admin --- */
+  /* --- 顶部导航:Home / Database / Function / Toolbox / AI Agent / Admin --- */
   (function () {
     var GROUPS = [
       { label: 'Database', items: [
@@ -954,24 +987,55 @@
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') closeAll();
     });
+    function bindAuxHover(item) {
+      item.addEventListener('mouseenter', function () { closeAll(); movePill(item); });
+    }
+    function addAdmin(role) {
+      if (role !== 'admin' && role !== 'super_admin') return;
+      var admin = document.createElement('a');
+      admin.className = 'lnd-nav-btn';
+      admin.href = '/admin';
+      admin.textContent = 'Admin';
+      bindAuxHover(admin);
+      container.appendChild(admin);
+      fetch('/api/admin/access-requests', { credentials: 'same-origin', cache: 'no-store' })
+        .then(function (response) { return response.ok ? response.json() : null; })
+        .then(function (payload) {
+          var rows = payload && Array.isArray(payload.requests) ? payload.requests : [];
+          var count = rows.filter(function (item) { return item.status === 'Pending'; }).length;
+          if (!count) return;
+          var badge = document.createElement('span');
+          badge.className = 'lnd-nav-badge';
+          badge.setAttribute('aria-label', count + ' pending requests');
+          badge.textContent = count > 99 ? '99+' : String(count);
+          admin.appendChild(badge);
+        })
+        .catch(function () {});
+    }
+    function addAiAgent(email) {
+      if (String(email || '').toLowerCase() !== 'yuanyl10@motorola.com') return;
+      var ai = document.createElement('button');
+      ai.type = 'button';
+      ai.className = 'lnd-nav-btn';
+      ai.textContent = 'AI Agent';
+      ai.addEventListener('click', function () { window.dispatchEvent(new CustomEvent('pdc-assistant:open')); });
+      bindAuxHover(ai);
+      container.appendChild(ai);
+    }
     fetch('/api/me', { credentials: 'same-origin', cache: 'no-store' })
-      .then(function (response) { return response.json(); })
-      .then(function (profile) {
-        if (profile && (profile.role === 'admin' || profile.role === 'super_admin')) {
-          var admin = document.createElement('a');
-          admin.className = 'lnd-nav-btn';
-          admin.href = '/admin';
-          admin.textContent = 'Admin';
-          admin.addEventListener('mouseenter', function () { closeAll(); movePill(admin); });
-          container.appendChild(admin);
-        }
+      .then(function (response) { return response.ok ? response.json() : null; })
+      .then(function (me) {
+        if (!me) return;
+        addAiAgent(me.email);
+        addAdmin(me.role);
         requestAnimationFrame(restorePill);
       })
-      .catch(function () { requestAnimationFrame(restorePill); });
+      .catch(function () {});
     window.addEventListener('resize', restorePill);
     requestAnimationFrame(restorePill);
   })();
 </script>
+<script src="/pdc-assistant.js" defer></script>
 
 </body>
 </html>
