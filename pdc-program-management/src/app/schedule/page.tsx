@@ -27,9 +27,9 @@ type Workspace =
   | "lotX"
   | "performance"
   | "titc";
-type ScheduleSheet = "HW Schedule" | "SW Schedule" | "Camera Schedule";
-type HeatmapSheet = "HW Heatmap" | "SW Heatmap" | "Camera Heatmap";
 type IssueSheet = keyof typeof ISSUE_FIELDS;
+type DomainWorkspace = "schedules" | "heatmaps" | "briefs";
+type IssueTextStyle = { color: string; size: number; bold: boolean };
 type ProjectStatusValue = "" | "on_track" | "middle_risk" | "high_risk";
 
 const PROJECT_DRAG_TYPE = "application/x-pdc-project";
@@ -64,6 +64,32 @@ const projectWorkspaceItems: { key: Exclude<Workspace, "overview">; label: strin
   { key: "performance", label: "Performance Card", placeholder: true },
   { key: "titc", label: "TITC", placeholder: true },
 ];
+
+const DOMAIN_CONFIG: Record<DomainWorkspace, {
+  label: string;
+  schedule: "HW Schedule" | "SW Schedule" | "Camera Schedule";
+  heatmap: "HW Heatmap" | "SW Heatmap" | "Camera Heatmap";
+  issues: IssueSheet;
+}> = {
+  schedules: { label: "HW", schedule: "HW Schedule", heatmap: "HW Heatmap", issues: "HW Issues" },
+  heatmaps: { label: "SW", schedule: "SW Schedule", heatmap: "SW Heatmap", issues: "SW Issues" },
+  briefs: { label: "Camera", schedule: "Camera Schedule", heatmap: "Camera Heatmap", issues: "Camera Issues" },
+};
+
+const DEFAULT_ISSUE_STYLE: IssueTextStyle = { color: "#33415C", size: 13, bold: false };
+
+function parseIssueStyle(value: string): IssueTextStyle {
+  try {
+    const parsed = JSON.parse(value) as Partial<IssueTextStyle>;
+    return {
+      color: typeof parsed.color === "string" ? parsed.color : DEFAULT_ISSUE_STYLE.color,
+      size: typeof parsed.size === "number" && parsed.size >= 11 && parsed.size <= 24 ? parsed.size : DEFAULT_ISSUE_STYLE.size,
+      bold: parsed.bold === true,
+    };
+  } catch {
+    return DEFAULT_ISSUE_STYLE;
+  }
+}
 
 const HEALTH_ITEMS = [
   { label: "On Track", status: "on_track", stat: "onTrack", icon: CheckCircle, color: "#1FA76A", tint: "#E5F7EE" },
@@ -211,27 +237,91 @@ function isAtLeastNinetyDaysAfterOk2Ship(value: string): boolean {
   return ok2Ship <= cutoff;
 }
 
-function Segment<T extends string>({ items, value, onChange }: { items: readonly T[]; value: T; onChange: (value: T) => void }) {
+function IssueEditor({
+  field,
+  sheet,
+  project,
+  value,
+  formatValue,
+  canEdit,
+  onSave,
+}: {
+  field: string;
+  sheet: IssueSheet;
+  project: string;
+  value: string;
+  formatValue: string;
+  canEdit: boolean;
+  onSave: (sheet: ScheduleSheetName, project: string, field: string, value: string) => void;
+}) {
+  const [style, setStyle] = useState<IssueTextStyle>(() => parseIssueStyle(formatValue));
+
+  function updateStyle(next: IssueTextStyle) {
+    setStyle(next);
+    onSave(sheet, project, `${field} Format`, JSON.stringify(next));
+  }
+
   return (
-    <div className="inline-flex rounded-xl border border-black/[0.07] bg-[#F2F5FA] p-1">
-      {items.map((item) => (
-        <button
-          key={item}
-          type="button"
-          onClick={() => onChange(item)}
-          className={`relative rounded-lg px-3.5 py-2 text-[12px] font-medium transition-colors ${
-            value === item ? "text-[#0B1220]" : "text-[#718096] hover:text-[#33415C]"
-          }`}
-        >
-          {value === item && (
-            <motion.span
-              layoutId="schedule-segment"
-              className="absolute inset-0 rounded-lg border border-black/[0.06] bg-white shadow-sm"
+    <div className="rounded-2xl border border-black/[0.07] bg-white p-4 shadow-[0_16px_36px_-32px_rgba(11,18,32,0.55)]">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <p className="text-[12px] font-semibold text-[#26344E]">{field}</p>
+          <p className="mt-1 text-[9px] uppercase tracking-[0.13em] text-[#A0AEC0]">{sheet} · {project}</p>
+        </div>
+        <div className="flex items-center gap-1 rounded-lg border border-black/[0.07] bg-[#F5F7FA] p-1" aria-label={`${field} text formatting`}>
+          <label className="grid h-7 w-8 cursor-pointer place-items-center rounded-md bg-white text-[11px] font-semibold shadow-sm" title="Text color">
+            A
+            <span className="absolute mt-4 h-0.5 w-3" style={{ backgroundColor: style.color }} />
+            <input
+              type="color"
+              value={style.color}
+              disabled={!canEdit}
+              onChange={(event) => updateStyle({ ...style, color: event.target.value })}
+              className="sr-only"
             />
-          )}
-          <span className="relative">{item.replace(" Schedule", "").replace(" Heatmap", "").replace(" Issues", "")}</span>
-        </button>
-      ))}
+          </label>
+          <select
+            aria-label="Font size"
+            value={style.size}
+            disabled={!canEdit}
+            onChange={(event) => updateStyle({ ...style, size: Number(event.target.value) })}
+            className="h-7 rounded-md border-0 bg-white px-1.5 text-[10px] font-medium text-[#4A5A74] shadow-sm outline-none"
+          >
+            {[11, 13, 15, 18, 22].map((size) => <option key={size} value={size}>{size}px</option>)}
+          </select>
+          <button
+            type="button"
+            disabled={!canEdit}
+            aria-pressed={style.bold}
+            title="Bold"
+            onClick={() => updateStyle({ ...style, bold: !style.bold })}
+            className={`grid h-7 w-8 place-items-center rounded-md text-[12px] font-bold transition-colors ${style.bold ? "bg-[#0B1220] text-white" : "bg-white text-[#33415C] shadow-sm"}`}
+          >
+            B
+          </button>
+        </div>
+      </div>
+      <textarea
+        key={`${project}:${field}:${value}`}
+        defaultValue={value}
+        disabled={!canEdit}
+        onBlur={(event) => {
+          if (event.currentTarget.value !== value) onSave(sheet, project, field, event.currentTarget.value);
+        }}
+        rows={sheet === "Camera Issues" ? 5 : 7}
+        placeholder="Add the latest signal, owner, decision, and next action…"
+        className="mt-3 w-full resize-y rounded-xl border border-black/[0.08] bg-[#FBFCFE] px-3.5 py-3 leading-6 outline-none transition-colors placeholder:text-[#B3BDCC] focus:border-[#0066FF]/45 focus:bg-white disabled:cursor-default"
+        style={{ color: style.color, fontSize: `${style.size}px`, fontWeight: style.bold ? 700 : 400 }}
+      />
+    </div>
+  );
+}
+
+function EmptyProjectWorkspace() {
+  return (
+    <div className="rounded-2xl border border-dashed border-black/[0.10] bg-[#FBFCFE] px-6 py-16 text-center">
+      <p className="text-[13px] font-semibold text-[#354158]">Select a project to open its workspace</p>
+      <p className="mt-2 text-[11px] text-[#8794AA]">Use Search project above to find any Roadmap project.</p>
     </div>
   );
 }
@@ -240,14 +330,11 @@ export default function SchedulePage() {
   const [payload, setPayload] = useState<ScheduleDashboardData | null>(null);
   const [workspace, setWorkspace] = useState<Workspace>("overview");
   const [selectedProject, setSelectedProject] = useState("");
-  const [scheduleSheet, setScheduleSheet] = useState<ScheduleSheet>("HW Schedule");
-  const [heatmapSheet, setHeatmapSheet] = useState<HeatmapSheet>("HW Heatmap");
-  const [issueSheet, setIssueSheet] = useState<IssueSheet>("HW Issues");
   const [draggedProject, setDraggedProject] = useState<string | null>(null);
   const [draggedStatus, setDraggedStatus] = useState<ProjectStatusValue | null>(null);
   const [draggedRisk, setDraggedRisk] = useState<RiskLevel | null>(null);
   const [savingKey, setSavingKey] = useState<string | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
+  const [, setMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [projectDockOpen, setProjectDockOpen] = useState(false);
   const [projectQuery, setProjectQuery] = useState("");
@@ -279,6 +366,9 @@ export default function SchedulePage() {
 
   const canEdit = payload?.canEdit ?? false;
   const roadmapProjects = useMemo(() => payload?.roadmapProjects ?? [], [payload?.roadmapProjects]);
+  const domain = workspace === "schedules" || workspace === "heatmaps" || workspace === "briefs"
+    ? DOMAIN_CONFIG[workspace]
+    : null;
 
   const phaseGroups = useMemo(() => {
     const groups = Object.fromEntries(PROJECT_PHASES.map((phase) => [phase, [] as string[]])) as Record<
@@ -386,7 +476,7 @@ export default function SchedulePage() {
 
   function openProject(project: string) {
     setSelectedProject(project);
-    setProjectQuery(project);
+    setProjectQuery("");
     setProjectPickerOpen(false);
     setWorkspace("schedules");
     setProjectDockOpen(false);
@@ -485,7 +575,7 @@ export default function SchedulePage() {
               })}
             </div>
           )}
-          {workspace !== "overview" && !selectedProject && (
+          {workspace !== "overview" && (
             <div className="relative ml-auto h-[48px] w-[280px] shrink-0 self-start">
               <label className="sr-only" htmlFor="project-workspace-picker">Select project</label>
               <input
@@ -501,7 +591,7 @@ export default function SchedulePage() {
                   if (event.key === "Enter" && filteredProjects[0]) openProject(filteredProjects[0]);
                   if (event.key === "Escape") setProjectPickerOpen(false);
                 }}
-                placeholder="Search project"
+                placeholder={selectedProject ? `Search project · ${selectedProject}` : "Search project"}
                 autoComplete="off"
                 className="h-10 w-full rounded-xl border border-black/[0.09] bg-[#FBFCFE] px-3.5 text-[12px] text-[#26344E] shadow-[0_8px_22px_-20px_rgba(15,23,42,0.4)] outline-none transition-colors placeholder:text-[#9AA6B8] focus:border-[#0066FF]/40 focus:bg-white"
               />
@@ -609,32 +699,30 @@ export default function SchedulePage() {
             </motion.div>
           )}
 
-          {workspace === "schedules" && selectedProject && (
-            <motion.div key="schedules" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -5 }}>
-              <div className="flex flex-col justify-between gap-5 md:flex-row md:items-end">
-                <SectionHeading
-                  eyebrow="Milestone control"
-                  title="Three schedules, one project view"
-                  copy="Edit milestone dates inline. Every committed date is written back to its matching Google Sheets tab."
-                />
-                <Segment items={["HW Schedule", "SW Schedule", "Camera Schedule"] as const} value={scheduleSheet} onChange={setScheduleSheet} />
-              </div>
+          {domain && selectedProject && (
+            <motion.div key={workspace} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -5 }}>
+              <SectionHeading
+                eyebrow={`${domain.label} status`}
+                title={`${domain.label} project status`}
+                copy="Review the domain schedule, heatmap, and executive updates in one workspace."
+              />
+
               <div className="mt-6 overflow-hidden rounded-2xl border border-black/[0.07] bg-white shadow-[0_18px_50px_-38px_rgba(11,18,32,0.55)]">
                 <div className="flex items-center justify-between border-b border-black/[0.06] px-5 py-4">
                   <div>
-                    <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#0066FF]">{scheduleSheet}</p>
-                    <p className="mt-1 text-[13px] font-medium text-[#26344E]">{selectedProject || "Select a project"}</p>
+                    <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#0066FF]">Schedule</p>
+                    <p className="mt-1 text-[13px] font-medium text-[#26344E]">{domain.schedule} · {selectedProject}</p>
                   </div>
                   <span className="text-[11px] text-[#8794AA]">Scroll horizontally to review every gate</span>
                 </div>
                 <div className="overflow-x-auto p-5">
                   <div className="flex min-w-max gap-3">
-                    {(SCHEDULE_TABLES[scheduleSheet] as readonly string[])
+                    {(SCHEDULE_TABLES[domain.schedule] as readonly string[])
                       .filter((field) => !["Project", "Status", "Phase"].includes(field))
                       .sort((left, right) => left === "Owner" ? -1 : right === "Owner" ? 1 : 0)
                       .map((field, index) => {
-                        const value = payload?.tables[scheduleSheet][selectedProject]?.[field] ?? "";
-                        const key = `${scheduleSheet}:${selectedProject}:${field}`;
+                        const value = payload?.tables[domain.schedule][selectedProject]?.[field] ?? "";
+                        const key = `${domain.schedule}:${selectedProject}:${field}`;
                         return (
                           <motion.label
                             key={field}
@@ -652,7 +740,7 @@ export default function SchedulePage() {
                                 disabled={!canEdit || !selectedProject}
                                 onBlur={(event) => {
                                   if (event.currentTarget.value !== value) {
-                                    saveCell(scheduleSheet, selectedProject, field, event.currentTarget.value);
+                                    saveCell(domain.schedule, selectedProject, field, event.currentTarget.value);
                                   }
                                 }}
                                 placeholder="Enter owner"
@@ -663,7 +751,7 @@ export default function SchedulePage() {
                                 type="date"
                                 value={value}
                                 disabled={!canEdit || !selectedProject}
-                                onChange={(event) => saveCell(scheduleSheet, selectedProject, field, event.target.value)}
+                                onChange={(event) => saveCell(domain.schedule, selectedProject, field, event.target.value)}
                                 className="mt-2 w-full rounded-lg border border-black/[0.08] bg-white px-2 py-2 text-[11px] text-[#26344E] outline-none disabled:cursor-default disabled:bg-[#F4F6F9]"
                               />
                             )}
@@ -676,139 +764,100 @@ export default function SchedulePage() {
                   </div>
                 </div>
               </div>
-            </motion.div>
-          )}
 
-          {workspace === "heatmaps" && selectedProject && (
-            <motion.div key="heatmaps" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -5 }}>
-              <div className="flex flex-col justify-between gap-5 md:flex-row md:items-end">
-                <SectionHeading
-                  eyebrow="Cross-functional risk"
-                  title="Domain heatmaps"
-                  copy="Drag a risk token onto any cell. The color and value are synchronized to the selected project’s heatmap sheet."
-                />
-                <Segment items={["HW Heatmap", "SW Heatmap", "Camera Heatmap"] as const} value={heatmapSheet} onChange={setHeatmapSheet} />
-              </div>
-
-              <div className="mt-6 flex flex-wrap items-center gap-3 rounded-2xl border border-black/[0.07] bg-white p-4">
-                <span className="mr-2 text-[11px] font-semibold uppercase tracking-[0.16em] text-[#8794AA]">Risk palette</span>
-                {(Object.keys(RISK_STYLE) as RiskLevel[]).map((risk) => (
-                  <button
-                    key={risk}
-                    type="button"
-                    draggable={canEdit}
-                    onDragStart={() => setDraggedRisk(risk)}
-                    onClick={() => setDraggedRisk(risk)}
-                    className={`flex items-center gap-2 rounded-full border px-3 py-2 text-[11px] font-semibold transition-transform ${draggedRisk === risk ? "scale-[1.03] border-[#0066FF]/35" : "border-black/[0.07]"}`}
-                    style={{ backgroundColor: RISK_STYLE[risk].tint, color: RISK_STYLE[risk].color }}
-                  >
-                    <span className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: RISK_STYLE[risk].color }} />
-                    {RISK_STYLE[risk].label}
-                  </button>
-                ))}
-                <span className="ml-auto text-[11px] text-[#A0AEC0]">Selected project: {selectedProject || "—"}</span>
-              </div>
-
-              <div className="mt-4 rounded-2xl border border-black/[0.07] bg-white p-5 shadow-[0_18px_50px_-38px_rgba(11,18,32,0.55)]">
-                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-6">
-                  {(SCHEDULE_TABLES[heatmapSheet] as readonly string[])
-                    .filter((field) => field !== "Project")
-                    .map((field) => {
-                      const risk = (payload?.tables[heatmapSheet][selectedProject]?.[field] || "low") as RiskLevel;
-                      const display = field.includes(" · ") ? field.split(" · ")[1] : field;
-                      const group = field.includes(" · ") ? field.split(" · ")[0] : heatmapSheet.replace(" Heatmap", "");
-                      const reference = REFERENCE_LINKS[display];
-                      return (
-                        <div
-                          key={field}
-                          onDragOver={allowDrop}
-                          onDrop={() => {
-                            if (draggedRisk && selectedProject) saveCell(heatmapSheet, selectedProject, field, draggedRisk);
-                            setDraggedRisk(null);
-                          }}
-                          onClick={() => {
-                            if (!canEdit || !selectedProject) return;
-                            const order: RiskLevel[] = ["low", "middle", "high"];
-                            saveCell(heatmapSheet, selectedProject, field, order[(order.indexOf(risk) + 1) % order.length]);
-                          }}
-                          className={`group min-h-[112px] rounded-xl border border-black/[0.07] p-3 transition-transform ${canEdit ? "cursor-pointer hover:-translate-y-0.5" : ""}`}
-                          style={{ backgroundColor: RISK_STYLE[risk].tint }}
-                        >
-                          <div className="flex items-center justify-between">
-                            <span className="text-[9px] font-semibold uppercase tracking-[0.14em] text-[#8794AA]">{group}</span>
-                            <span className="h-3 w-3 rounded-sm" style={{ backgroundColor: RISK_STYLE[risk].color }} />
-                          </div>
-                          {reference ? (
-                            <a
-                              href={reference}
-                              target="_blank"
-                              rel="noreferrer"
-                              onClick={(event) => event.stopPropagation()}
-                              className="mt-5 block text-[13px] font-semibold text-[#1F5FC4] underline decoration-[#1F5FC4]/25 underline-offset-4"
-                            >
-                              {display}
-                            </a>
-                          ) : (
-                            <p className="mt-5 text-[13px] font-semibold text-[#26344E]">{display}</p>
-                          )}
-                          <p className="mt-1 text-[10px] font-medium" style={{ color: RISK_STYLE[risk].color }}>{RISK_STYLE[risk].label}</p>
-                        </div>
-                      );
-                    })}
-                </div>
-                {heatmapSheet === "Camera Heatmap" && (
-                  <div className="mt-5 flex flex-wrap gap-2 border-t border-black/[0.06] pt-4 text-[10px] text-[#8794AA]">
-                    {Object.entries(CAMERA_HEATMAP_GROUPS).map(([group, fields]) => (
-                      <span key={group} className="rounded-full bg-[#F3F6FA] px-2.5 py-1">{group} · {fields.length} signals</span>
+              <div className="mt-5 grid gap-5 xl:grid-cols-[minmax(0,1.05fr)_minmax(420px,0.95fr)]">
+                <section className="min-w-0 rounded-2xl border border-black/[0.07] bg-white p-4 shadow-[0_18px_50px_-38px_rgba(11,18,32,0.55)]">
+                  <div className="flex flex-wrap items-center gap-2 border-b border-black/[0.06] pb-3">
+                    <div className="mr-auto">
+                      <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#0066FF]">Heatmap</p>
+                      <p className="mt-1 text-[11px] text-[#8794AA]">{domain.heatmap}</p>
+                    </div>
+                    {(Object.keys(RISK_STYLE) as RiskLevel[]).map((risk) => (
+                      <button
+                        key={risk}
+                        type="button"
+                        draggable={canEdit}
+                        onDragStart={() => setDraggedRisk(risk)}
+                        onClick={() => setDraggedRisk(risk)}
+                        className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[10px] font-semibold transition-transform ${draggedRisk === risk ? "scale-[1.03] border-[#0066FF]/35" : "border-black/[0.07]"}`}
+                        style={{ backgroundColor: RISK_STYLE[risk].tint, color: RISK_STYLE[risk].color }}
+                      >
+                        <span className="h-2 w-2 rounded-sm" style={{ backgroundColor: RISK_STYLE[risk].color }} />
+                        {RISK_STYLE[risk].label}
+                      </button>
                     ))}
                   </div>
-                )}
+                  <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                    {(SCHEDULE_TABLES[domain.heatmap] as readonly string[])
+                      .filter((field) => field !== "Project")
+                      .map((field) => {
+                        const risk = (payload?.tables[domain.heatmap][selectedProject]?.[field] || "low") as RiskLevel;
+                        const display = field.includes(" · ") ? field.split(" · ")[1] : field;
+                        const group = field.includes(" · ") ? field.split(" · ")[0] : domain.label;
+                        const reference = REFERENCE_LINKS[display];
+                        return (
+                          <div
+                            key={field}
+                            onDragOver={allowDrop}
+                            onDrop={() => {
+                              if (draggedRisk) saveCell(domain.heatmap, selectedProject, field, draggedRisk);
+                              setDraggedRisk(null);
+                            }}
+                            onClick={() => {
+                              if (!canEdit) return;
+                              const order: RiskLevel[] = ["low", "middle", "high"];
+                              saveCell(domain.heatmap, selectedProject, field, order[(order.indexOf(risk) + 1) % order.length]);
+                            }}
+                            className={`min-h-[82px] rounded-xl border border-black/[0.07] p-3 ${canEdit ? "cursor-pointer" : ""}`}
+                            style={{ backgroundColor: RISK_STYLE[risk].tint }}
+                          >
+                            <div className="flex items-center justify-between">
+                              <span className="text-[8px] font-semibold uppercase tracking-[0.13em] text-[#8794AA]">{group}</span>
+                              <span className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: RISK_STYLE[risk].color }} />
+                            </div>
+                            {reference ? (
+                              <a href={reference} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()} className="mt-3 block text-[11px] font-semibold text-[#1F5FC4] underline decoration-[#1F5FC4]/25 underline-offset-4">{display}</a>
+                            ) : (
+                              <p className="mt-3 text-[11px] font-semibold text-[#26344E]">{display}</p>
+                            )}
+                          </div>
+                        );
+                      })}
+                  </div>
+                  {domain.heatmap === "Camera Heatmap" && (
+                    <div className="mt-4 flex flex-wrap gap-2 border-t border-black/[0.06] pt-3 text-[9px] text-[#8794AA]">
+                      {Object.entries(CAMERA_HEATMAP_GROUPS).map(([group, fields]) => (
+                        <span key={group} className="rounded-full bg-[#F3F6FA] px-2.5 py-1">{group} · {fields.length} signals</span>
+                      ))}
+                    </div>
+                  )}
+                </section>
+
+                <section className="min-w-0 rounded-2xl border border-black/[0.07] bg-[#FBFCFE] p-4">
+                  <div className="mb-4 border-b border-black/[0.06] pb-3">
+                    <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#0066FF]">Executive summaries &amp; issues</p>
+                    <p className="mt-1 text-[11px] text-[#8794AA]">{domain.issues} · formatting saves with each field</p>
+                  </div>
+                  <div className="space-y-3">
+                    {ISSUE_FIELDS[domain.issues].map((field) => (
+                      <IssueEditor
+                        key={`${domain.issues}:${selectedProject}:${field}`}
+                        field={field}
+                        sheet={domain.issues}
+                        project={selectedProject}
+                        value={payload?.tables[domain.issues][selectedProject]?.[field] ?? ""}
+                        formatValue={payload?.tables[domain.issues][selectedProject]?.[`${field} Format`] ?? ""}
+                        canEdit={canEdit}
+                        onSave={saveCell}
+                      />
+                    ))}
+                  </div>
+                </section>
               </div>
             </motion.div>
           )}
 
-          {workspace === "briefs" && selectedProject && (
-            <motion.div key="briefs" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -5 }}>
-              <div className="flex flex-col justify-between gap-5 md:flex-row md:items-end">
-                <SectionHeading
-                  eyebrow="Leadership narrative"
-                  title="Executive summaries & issues"
-                  copy="Capture the few updates that need attention. Changes save to the matching Issues sheet when you leave a field."
-                />
-                <Segment items={["HW Issues", "SW Issues", "Camera Issues"] as const} value={issueSheet} onChange={setIssueSheet} />
-              </div>
-              <div className={`mt-6 grid gap-4 ${issueSheet === "Camera Issues" ? "lg:grid-cols-2 xl:grid-cols-3" : "lg:grid-cols-2"}`}>
-                {ISSUE_FIELDS[issueSheet].map((field, index) => {
-                  const value = payload?.tables[issueSheet][selectedProject]?.[field] ?? "";
-                  const key = `${issueSheet}:${selectedProject}:${field}:${value}`;
-                  return (
-                    <motion.label
-                      key={key}
-                      initial={{ opacity: 0, y: 8 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={{ delay: index * 0.05 }}
-                      className="block rounded-2xl border border-black/[0.07] bg-white p-5 shadow-[0_16px_36px_-32px_rgba(11,18,32,0.55)]"
-                    >
-                      <span className="text-[12px] font-semibold text-[#26344E]">{field}</span>
-                      <span className="mt-1 block text-[10px] uppercase tracking-[0.13em] text-[#A0AEC0]">{issueSheet} · {selectedProject || "No project"}</span>
-                      <textarea
-                        defaultValue={value}
-                        disabled={!canEdit || !selectedProject}
-                        onBlur={(event) => {
-                          if (event.currentTarget.value !== value) {
-                            saveCell(issueSheet, selectedProject, field, event.currentTarget.value);
-                          }
-                        }}
-                        rows={issueSheet === "Camera Issues" ? 6 : 9}
-                        placeholder="Add the latest signal, owner, decision, and next action…"
-                        className="mt-4 w-full resize-y rounded-xl border border-black/[0.08] bg-[#FBFCFE] px-3.5 py-3 text-[12.5px] leading-6 text-[#33415C] outline-none transition-colors placeholder:text-[#B3BDCC] focus:border-[#0066FF]/45 focus:bg-white disabled:cursor-default"
-                      />
-                    </motion.label>
-                  );
-                })}
-              </div>
-            </motion.div>
-          )}
+          {workspace !== "overview" && !selectedProject && <EmptyProjectWorkspace />}
 
           {projectWorkspaceItems
             .filter((item) => item.placeholder && item.key === workspace)

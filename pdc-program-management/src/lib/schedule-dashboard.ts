@@ -85,6 +85,9 @@ export const ISSUE_FIELDS = {
   ],
 } as const;
 
+const issueTableFields = <T extends readonly string[]>(fields: T) =>
+  fields.flatMap((field) => [field, `${field} Format`]);
+
 export const SCHEDULE_TABLES = {
   "HW Schedule": ["Project", "Status", "Phase", ...HW_MILESTONES, "Owner"],
   "SW Schedule": ["Project", ...SW_MILESTONES],
@@ -92,9 +95,9 @@ export const SCHEDULE_TABLES = {
   "HW Heatmap": ["Project", ...HW_HEATMAP_FIELDS],
   "SW Heatmap": ["Project", ...SW_HEATMAP_FIELDS],
   "Camera Heatmap": ["Project", ...CAMERA_HEATMAP_FIELDS],
-  "HW Issues": ["Project", ...ISSUE_FIELDS["HW Issues"]],
-  "SW Issues": ["Project", ...ISSUE_FIELDS["SW Issues"]],
-  "Camera Issues": ["Project", ...ISSUE_FIELDS["Camera Issues"]],
+  "HW Issues": ["Project", ...issueTableFields(ISSUE_FIELDS["HW Issues"])],
+  "SW Issues": ["Project", ...issueTableFields(ISSUE_FIELDS["SW Issues"])],
+  "Camera Issues": ["Project", ...issueTableFields(ISSUE_FIELDS["Camera Issues"])],
 } as const;
 
 export type ScheduleSheetName = keyof typeof SCHEDULE_TABLES;
