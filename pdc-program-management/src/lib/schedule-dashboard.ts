@@ -86,12 +86,12 @@ export const ISSUE_FIELDS = {
 } as const;
 
 const issueTableFields = <T extends readonly string[]>(fields: T) =>
-  fields.flatMap((field) => [field, `${field} Format`]);
+  [...fields, ...fields.map((field) => `${field} Format`)];
 
 export const SCHEDULE_TABLES = {
-  "HW Schedule": ["Project", "Status", "Phase", ...HW_MILESTONES, "Owner"],
-  "SW Schedule": ["Project", ...SW_MILESTONES],
-  "Camera Schedule": ["Project", ...CAMERA_MILESTONES],
+  "HW Schedule": ["Project", "Status", "Phase", ...HW_MILESTONES, "Owner", ...HW_MILESTONES.map((field) => `${field} CWV`)],
+  "SW Schedule": ["Project", ...SW_MILESTONES, ...SW_MILESTONES.map((field) => `${field} CWV`)],
+  "Camera Schedule": ["Project", ...CAMERA_MILESTONES, ...CAMERA_MILESTONES.map((field) => `${field} CWV`)],
   "HW Heatmap": ["Project", ...HW_HEATMAP_FIELDS],
   "SW Heatmap": ["Project", ...SW_HEATMAP_FIELDS],
   "Camera Heatmap": ["Project", ...CAMERA_HEATMAP_FIELDS],

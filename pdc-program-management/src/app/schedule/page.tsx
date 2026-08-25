@@ -7,10 +7,13 @@ import {
   Warning,
 } from "@phosphor-icons/react";
 import {
+  CAMERA_MILESTONES,
   CAMERA_HEATMAP_GROUPS,
+  HW_MILESTONES,
   ISSUE_FIELDS,
   PROJECT_PHASES,
   SCHEDULE_TABLES,
+  SW_MILESTONES,
   type RiskLevel,
   type ScheduleDashboardData,
   type ScheduleSheetName,
@@ -76,6 +79,12 @@ const DOMAIN_CONFIG: Record<DomainWorkspace, {
   briefs: { label: "Camera", schedule: "Camera Schedule", heatmap: "Camera Heatmap", issues: "Camera Issues" },
 };
 
+const DOMAIN_MILESTONES: Record<DomainWorkspace, readonly string[]> = {
+  schedules: HW_MILESTONES,
+  heatmaps: SW_MILESTONES,
+  briefs: CAMERA_MILESTONES,
+};
+
 const DEFAULT_ISSUE_STYLE: IssueTextStyle = { color: "#33415C", size: 13, bold: false };
 
 function parseIssueStyle(value: string): IssueTextStyle {
@@ -115,16 +124,6 @@ function fuzzyProjectMatch(project: string, query: string): boolean {
     if (queryIndex === normalizedQuery.length) return true;
   }
   return false;
-}
-
-function SectionHeading({ eyebrow, title, copy }: { eyebrow: string; title: string; copy?: string }) {
-  return (
-    <div>
-      <p className="text-[11px] font-semibold uppercase tracking-[0.24em] text-[#0066FF]">{eyebrow}</p>
-      <h2 className="mt-2 text-[24px] font-semibold tracking-[-0.025em] text-[#0B1220]">{title}</h2>
-      {copy && <p className="mt-1 max-w-3xl text-[13px] leading-5 text-[#718096]">{copy}</p>}
-    </div>
-  );
 }
 
 function ProjectPill({ project, canEdit, onStart, onOpen }: { project: string; canEdit: boolean; onStart: (project: string) => void; onOpen: (project: string) => void }) {
@@ -235,6 +234,23 @@ function isAtLeastNinetyDaysAfterOk2Ship(value: string): boolean {
   cutoff.setHours(0, 0, 0, 0);
   cutoff.setDate(cutoff.getDate() - 90);
   return ok2Ship <= cutoff;
+}
+
+function dateInputValue(value: string): string {
+  const date = parseScheduleDate(value);
+  if (!date) return "";
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function scheduleGap(porValue: string, cwvValue: string): number | null {
+  const por = parseScheduleDate(porValue);
+  const cwv = parseScheduleDate(cwvValue);
+  if (!por || !cwv) return null;
+  const millisecondsPerDay = 24 * 60 * 60 * 1000;
+  return Math.round((por.getTime() - cwv.getTime()) / millisecondsPerDay);
 }
 
 function IssueEditor({
@@ -701,13 +717,7 @@ export default function SchedulePage() {
 
           {domain && selectedProject && (
             <motion.div key={workspace} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -5 }}>
-              <SectionHeading
-                eyebrow={`${domain.label} status`}
-                title={`${domain.label} project status`}
-                copy="Review the domain schedule, heatmap, and executive updates in one workspace."
-              />
-
-              <div className="mt-6 overflow-hidden rounded-2xl border border-black/[0.07] bg-white shadow-[0_18px_50px_-38px_rgba(11,18,32,0.55)]">
+              <div className="overflow-hidden rounded-2xl border border-black/[0.07] bg-white shadow-[0_18px_50px_-38px_rgba(11,18,32,0.55)]">
                 <div className="flex items-center justify-between border-b border-black/[0.06] px-5 py-4">
                   <div>
                     <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#0066FF]">Schedule</p>
@@ -715,57 +725,75 @@ export default function SchedulePage() {
                   </div>
                   <span className="text-[11px] text-[#8794AA]">Scroll horizontally to review every gate</span>
                 </div>
-                <div className="overflow-x-auto p-5">
-                  <div className="flex min-w-max gap-3">
-                    {(SCHEDULE_TABLES[domain.schedule] as readonly string[])
-                      .filter((field) => !["Project", "Status", "Phase"].includes(field))
-                      .sort((left, right) => left === "Owner" ? -1 : right === "Owner" ? 1 : 0)
-                      .map((field, index) => {
-                        const value = payload?.tables[domain.schedule][selectedProject]?.[field] ?? "";
-                        const key = `${domain.schedule}:${selectedProject}:${field}`;
-                        return (
-                          <motion.label
-                            key={field}
-                            initial={{ opacity: 0, y: 6 }}
-                            animate={{ opacity: 1, y: 0 }}
-                            transition={{ delay: Math.min(index * 0.015, 0.25) }}
-                            className="block w-[154px] shrink-0 rounded-xl border border-black/[0.07] bg-[#FBFCFE] p-3 transition-colors focus-within:border-[#0066FF]/45 focus-within:bg-white"
-                          >
-                            <span className="block h-8 text-[11px] font-semibold leading-4 text-[#4A5A74]">{field}</span>
-                            {field === "Owner" ? (
-                              <input
-                                key={`${selectedProject}:${value}`}
-                                type="text"
-                                defaultValue={value}
-                                disabled={!canEdit || !selectedProject}
-                                onBlur={(event) => {
-                                  if (event.currentTarget.value !== value) {
-                                    saveCell(domain.schedule, selectedProject, field, event.currentTarget.value);
-                                  }
-                                }}
-                                placeholder="Enter owner"
-                                className="mt-2 w-full rounded-lg border border-black/[0.08] bg-white px-2 py-2 text-[11px] text-[#26344E] outline-none disabled:cursor-default disabled:bg-[#F4F6F9]"
-                              />
-                            ) : (
-                              <input
-                                type="date"
-                                value={value}
-                                disabled={!canEdit || !selectedProject}
-                                onChange={(event) => saveCell(domain.schedule, selectedProject, field, event.target.value)}
-                                className="mt-2 w-full rounded-lg border border-black/[0.08] bg-white px-2 py-2 text-[11px] text-[#26344E] outline-none disabled:cursor-default disabled:bg-[#F4F6F9]"
-                              />
-                            )}
-                            <span className="mt-2 block text-[9px] font-medium uppercase tracking-[0.12em] text-[#A0AEC0]">
-                              {savingKey === key ? "Saving" : value ? "Committed" : "Open"}
-                            </span>
-                          </motion.label>
-                        );
-                      })}
+                {domain.schedule === "HW Schedule" && (
+                  <div className="flex items-center gap-3 border-b border-black/[0.06] bg-[#FBFCFE] px-5 py-3">
+                    <label className="text-[10px] font-semibold uppercase tracking-[0.13em] text-[#8794AA]" htmlFor="hw-schedule-owner">Owner</label>
+                    <input
+                      id="hw-schedule-owner"
+                      key={`${selectedProject}:${payload?.tables[domain.schedule][selectedProject]?.Owner ?? ""}`}
+                      type="text"
+                      defaultValue={payload?.tables[domain.schedule][selectedProject]?.Owner ?? ""}
+                      disabled={!canEdit}
+                      onBlur={(event) => {
+                        const value = payload?.tables[domain.schedule][selectedProject]?.Owner ?? "";
+                        if (event.currentTarget.value !== value) saveCell(domain.schedule, selectedProject, "Owner", event.currentTarget.value);
+                      }}
+                      placeholder="Enter owner"
+                      className="h-8 w-52 rounded-lg border border-black/[0.08] bg-white px-2.5 text-[11px] text-[#26344E] outline-none focus:border-[#0066FF]/45 disabled:bg-[#F4F6F9]"
+                    />
                   </div>
+                )}
+                <div className="overflow-x-auto">
+                  <table className="min-w-max border-separate border-spacing-0 text-left">
+                    <thead>
+                      <tr>
+                        <th className="sticky left-0 z-10 w-[78px] min-w-[78px] border-b border-r border-black/[0.07] bg-white px-4 py-3 text-[10px] font-semibold uppercase tracking-[0.12em] text-[#8794AA]">Plan</th>
+                        {DOMAIN_MILESTONES[workspace as DomainWorkspace].map((milestone) => (
+                          <th key={milestone} className="w-[142px] min-w-[142px] border-b border-r border-black/[0.06] bg-white px-3 py-3 text-[11px] font-semibold text-[#4A5A74] last:border-r-0">{milestone}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(["POR", "CWV", "Gap"] as const).map((row) => (
+                        <tr key={row}>
+                          <th className="sticky left-0 z-10 border-b border-r border-black/[0.07] bg-[#FBFCFE] px-4 py-3 text-[11px] font-semibold text-[#354158] last:border-b-0">{row}</th>
+                          {DOMAIN_MILESTONES[workspace as DomainWorkspace].map((milestone) => {
+                            const porValue = payload?.tables[domain.schedule][selectedProject]?.[milestone] ?? "";
+                            const cwvField = `${milestone} CWV`;
+                            const cwvValue = payload?.tables[domain.schedule][selectedProject]?.[cwvField] ?? "";
+                            const gap = scheduleGap(porValue, cwvValue);
+                            const field = row === "POR" ? milestone : cwvField;
+                            const value = row === "POR" ? porValue : cwvValue;
+                            const key = `${domain.schedule}:${selectedProject}:${field}`;
+                            return (
+                              <td key={`${row}:${milestone}`} className="border-b border-r border-black/[0.06] bg-white px-2 py-2 last:border-r-0">
+                                {row === "Gap" ? (
+                                  <span className={`inline-flex min-w-10 justify-center rounded-md px-2 py-1 text-[11px] font-semibold tabular-nums ${gap == null ? "bg-[#F2F4F7] text-[#A0AEC0]" : gap < 0 ? "bg-[#FFE9E7] text-[#D93F3F]" : "bg-[#EAF8F0] text-[#208B59]"}`}>
+                                    {gap == null ? "—" : gap}
+                                  </span>
+                                ) : (
+                                  <div>
+                                    <input
+                                      type="date"
+                                      value={dateInputValue(value)}
+                                      disabled={!canEdit}
+                                      onChange={(event) => saveCell(domain.schedule, selectedProject, field, event.target.value)}
+                                      className="w-[124px] rounded-lg border border-black/[0.08] bg-[#FBFCFE] px-2 py-2 text-[10px] text-[#26344E] outline-none focus:border-[#0066FF]/45 focus:bg-white disabled:bg-[#F4F6F9]"
+                                    />
+                                    {savingKey === key && <span className="mt-1 block text-[8px] font-medium uppercase tracking-[0.1em] text-[#7B8BA4]">Saving</span>}
+                                  </div>
+                                )}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               </div>
 
-              <div className="mt-5 grid gap-5 xl:grid-cols-[minmax(0,1.05fr)_minmax(420px,0.95fr)]">
+              <div className="mt-5 grid gap-5 xl:grid-cols-[minmax(320px,1fr)_minmax(0,2fr)]">
                 <section className="min-w-0 rounded-2xl border border-black/[0.07] bg-white p-4 shadow-[0_18px_50px_-38px_rgba(11,18,32,0.55)]">
                   <div className="flex flex-wrap items-center gap-2 border-b border-black/[0.06] pb-3">
                     <div className="mr-auto">
@@ -787,7 +815,7 @@ export default function SchedulePage() {
                       </button>
                     ))}
                   </div>
-                  <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                  <div className="mt-4 grid grid-cols-4 gap-2">
                     {(SCHEDULE_TABLES[domain.heatmap] as readonly string[])
                       .filter((field) => field !== "Project")
                       .map((field) => {
@@ -816,7 +844,7 @@ export default function SchedulePage() {
                               <span className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: RISK_STYLE[risk].color }} />
                             </div>
                             {reference ? (
-                              <a href={reference} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()} className="mt-3 block text-[11px] font-semibold text-[#1F5FC4] underline decoration-[#1F5FC4]/25 underline-offset-4">{display}</a>
+                              <a href={reference} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()} className="mt-3 block text-[11px] font-semibold text-[#26344E]">{display}</a>
                             ) : (
                               <p className="mt-3 text-[11px] font-semibold text-[#26344E]">{display}</p>
                             )}
