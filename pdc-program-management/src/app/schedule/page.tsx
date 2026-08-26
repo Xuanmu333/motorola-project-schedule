@@ -1,8 +1,14 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import {
+  CalendarBlank,
+  CaretDown,
+  CaretLeft,
+  CaretRight,
+  Check,
   CheckCircle,
   LinkSimple,
   PencilSimple,
@@ -319,15 +325,6 @@ function isAtLeastNinetyDaysAfterOk2Ship(value: string): boolean {
   return ok2Ship <= cutoff;
 }
 
-function dateInputValue(value: string): string {
-  const date = parseScheduleDate(value);
-  if (!date) return "";
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
 function scheduleGap(porValue: string, cwvValue: string): number | null {
   const por = parseScheduleDate(porValue);
   const cwv = parseScheduleDate(cwvValue);
@@ -350,33 +347,149 @@ function ScheduleDateInput({
   disabled: boolean;
   onChange: (value: string) => void;
 }) {
-  const [active, setActive] = useState(Boolean(value));
-  const inputRef = useRef<HTMLInputElement>(null);
+  const selectedDate = parseScheduleDate(value);
+  const [open, setOpen] = useState(false);
+  const [month, setMonth] = useState(() => selectedDate ?? new Date());
+  const [position, setPosition] = useState({ left: 0, top: 0 });
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (active && !value) {
-      try {
-        inputRef.current?.showPicker?.();
-      } catch {
-        // Browsers without an imperative picker still open it from the focused date input.
-      }
+    if (!open) return;
+    const button = buttonRef.current;
+    if (!button) return;
+    const rect = button.getBoundingClientRect();
+    const width = 286;
+    const height = 340;
+    const left = Math.min(Math.max(12, rect.left + rect.width / 2 - width / 2), window.innerWidth - width - 12);
+    const below = rect.bottom + 8;
+    const top = below + height <= window.innerHeight - 12 ? below : Math.max(12, rect.top - height - 8);
+    setPosition({ left, top });
+
+    function dismiss(event: PointerEvent) {
+      const target = event.target as Node;
+      if (!buttonRef.current?.contains(target) && !popoverRef.current?.contains(target)) setOpen(false);
     }
-  }, [active, value]);
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") setOpen(false);
+    }
+    function closeOnViewportChange() {
+      setOpen(false);
+    }
+    document.addEventListener("pointerdown", dismiss);
+    document.addEventListener("keydown", closeOnEscape);
+    window.addEventListener("resize", closeOnViewportChange);
+    window.addEventListener("scroll", closeOnViewportChange, true);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss);
+      document.removeEventListener("keydown", closeOnEscape);
+      window.removeEventListener("resize", closeOnViewportChange);
+      window.removeEventListener("scroll", closeOnViewportChange, true);
+    };
+  }, [open]);
+
+  const year = month.getFullYear();
+  const monthIndex = month.getMonth();
+  const firstDay = new Date(year, monthIndex, 1);
+  const startOffset = (firstDay.getDay() + 6) % 7;
+  const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
+  const daysInPreviousMonth = new Date(year, monthIndex, 0).getDate();
+  const calendarDays = Array.from({ length: 42 }, (_, index) => {
+    const dayNumber = index - startOffset + 1;
+    if (dayNumber < 1) return new Date(year, monthIndex - 1, daysInPreviousMonth + dayNumber);
+    if (dayNumber > daysInMonth) return new Date(year, monthIndex + 1, dayNumber - daysInMonth);
+    return new Date(year, monthIndex, dayNumber);
+  });
+
+  function commitDate(date: Date) {
+    const next = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+    onChange(next);
+    setMonth(date);
+    setOpen(false);
+  }
+
+  const displayValue = selectedDate
+    ? `${String(selectedDate.getMonth() + 1).padStart(2, "0")} / ${String(selectedDate.getDate()).padStart(2, "0")} / ${selectedDate.getFullYear()}`
+    : "";
 
   return (
-    <input
-      ref={inputRef}
-      type={active || value ? "date" : "text"}
-      value={dateInputValue(value)}
-      disabled={disabled}
-      aria-label="Schedule date"
-      onFocus={() => setActive(true)}
-      onBlur={() => {
-        if (!value) setActive(false);
-      }}
-      onChange={(event) => onChange(event.target.value)}
-      className="h-9 w-full min-w-[124px] appearance-none border-0 bg-transparent px-1 text-center text-[11px] text-[#26344E] outline-none focus:bg-[#F7FAFF] disabled:bg-transparent [&::-webkit-calendar-picker-indicator]:ml-0 [&::-webkit-calendar-picker-indicator]:opacity-45"
-    />
+    <>
+      <button
+        ref={buttonRef}
+        type="button"
+        disabled={disabled}
+        aria-label={displayValue ? `Schedule date ${displayValue}` : "Choose schedule date"}
+        aria-expanded={open}
+        onClick={(event) => {
+          if (disabled) return;
+          const rect = event.currentTarget.getBoundingClientRect();
+          const width = 286;
+          const height = 340;
+          setPosition({
+            left: Math.min(Math.max(12, rect.left + rect.width / 2 - width / 2), window.innerWidth - width - 12),
+            top: rect.bottom + 8 + height <= window.innerHeight - 12 ? rect.bottom + 8 : Math.max(12, rect.top - height - 8),
+          });
+          setMonth(selectedDate ?? new Date());
+          setOpen((current) => !current);
+        }}
+        className="group relative flex h-10 w-full min-w-[132px] items-center justify-center rounded-lg px-6 text-center text-[11px] font-medium tabular-nums text-[#26344E] outline-none transition-[background-color,transform] hover:bg-[#F2F6FC] active:scale-[0.98] disabled:cursor-default disabled:bg-transparent"
+      >
+        <span className="block w-full text-center">{displayValue}</span>
+        {!disabled && <CalendarBlank size={14} className="absolute right-2.5 text-[#8794AA] opacity-0 transition-opacity group-hover:opacity-100" aria-hidden="true" />}
+      </button>
+      {typeof document !== "undefined" && createPortal(
+        <AnimatePresence>
+          {open && (
+            <motion.div
+              ref={popoverRef}
+              initial={{ opacity: 0, scale: 0.96, y: -6, filter: "blur(5px)" }}
+              animate={{ opacity: 1, scale: 1, y: 0, filter: "blur(0px)" }}
+              exit={{ opacity: 0, scale: 0.97, y: -4, filter: "blur(4px)" }}
+              transition={{ type: "spring", bounce: 0, duration: 0.28 }}
+              style={{ left: position.left, top: position.top, transformOrigin: "top center" }}
+              className="fixed z-[100] w-[286px] rounded-[22px] border border-white/80 bg-white/90 p-3 shadow-[0_28px_80px_-24px_rgba(11,18,32,0.42)] backdrop-blur-2xl"
+            >
+              <div className="flex items-center justify-between px-1 pb-2">
+                <p className="text-[13px] font-semibold tracking-[-0.01em] text-[#172033]">{year}年{monthIndex + 1}月</p>
+                <div className="flex gap-1">
+                  {[{ icon: CaretLeft, delta: -1, label: "Previous month" }, { icon: CaretRight, delta: 1, label: "Next month" }].map(({ icon: Icon, delta, label }) => (
+                    <button key={label} type="button" aria-label={label} onClick={() => setMonth(new Date(year, monthIndex + delta, 1))} className="grid h-8 w-8 place-items-center rounded-full text-[#526078] transition-colors hover:bg-black/[0.055] active:scale-[0.94]">
+                      <Icon size={15} weight="bold" aria-hidden="true" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="grid grid-cols-7 px-0.5 text-center text-[10px] font-medium text-[#8A97AA]">
+                {['一', '二', '三', '四', '五', '六', '日'].map((day) => <span key={day} className="py-1.5">{day}</span>)}
+              </div>
+              <div className="grid grid-cols-7 gap-0.5">
+                {calendarDays.map((date) => {
+                  const inMonth = date.getMonth() === monthIndex;
+                  const selected = selectedDate?.toDateString() === date.toDateString();
+                  const today = new Date().toDateString() === date.toDateString();
+                  return (
+                    <button
+                      key={date.toISOString()}
+                      type="button"
+                      onClick={() => commitDate(date)}
+                      className={`relative grid h-8 w-8 place-items-center justify-self-center rounded-full text-[11px] font-medium transition-[background-color,color,transform] active:scale-[0.9] ${selected ? "bg-[#0066FF] text-white shadow-[0_6px_14px_-7px_rgba(0,102,255,0.85)]" : inMonth ? "text-[#26344E] hover:bg-black/[0.055]" : "text-[#B4BDCB] hover:bg-black/[0.035]"}`}
+                    >
+                      {date.getDate()}
+                      {today && !selected && <span className="absolute bottom-0.5 h-1 w-1 rounded-full bg-[#0066FF]" />}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="mt-2 flex items-center justify-between border-t border-black/[0.06] px-1 pt-2">
+                <button type="button" onClick={() => { onChange(""); setOpen(false); }} className="rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-[#68768C] hover:bg-black/[0.045] active:scale-[0.97]">Clear</button>
+                <button type="button" onClick={() => commitDate(new Date())} className="rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-[#0066FF] hover:bg-[#EAF3FF] active:scale-[0.97]">Today</button>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>,
+        document.body,
+      )}
+    </>
   );
 }
 
@@ -470,6 +583,7 @@ function IssueEditor({
 }) {
   const [style, setStyle] = useState<IssueTextStyle>(() => parseIssueStyle(formatValue));
   const [colorOpen, setColorOpen] = useState(false);
+  const [sizeOpen, setSizeOpen] = useState(false);
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkLabel, setLinkLabel] = useState("");
   const [linkUrl, setLinkUrl] = useState("");
@@ -492,6 +606,7 @@ function IssueEditor({
     setLinkUrl("");
     setLinkError("");
     setColorOpen(false);
+    setSizeOpen(false);
     setLinkOpen(true);
   }
 
@@ -548,6 +663,7 @@ function IssueEditor({
             aria-expanded={colorOpen}
             onClick={() => {
               setLinkOpen(false);
+              setSizeOpen(false);
               setColorOpen((current) => !current);
             }}
             className="relative grid h-7 w-8 place-items-center rounded-md bg-white text-[11px] font-semibold shadow-sm"
@@ -581,15 +697,48 @@ function IssueEditor({
               </motion.div>
             )}
           </AnimatePresence>
-          <select
-            aria-label="Font size"
-            value={style.size}
-            disabled={!canEdit}
-            onChange={(event) => updateStyle({ ...style, size: Number(event.target.value) })}
-            className="h-7 rounded-md border-0 bg-white px-1.5 text-[10px] font-medium text-[#4A5A74] shadow-sm outline-none"
-          >
-            {[11, 13, 15, 18, 22].map((size) => <option key={size} value={size}>{size}px</option>)}
-          </select>
+          <div className="relative">
+            <button
+              type="button"
+              aria-label="Font size"
+              aria-expanded={sizeOpen}
+              onClick={() => {
+                setColorOpen(false);
+                setLinkOpen(false);
+                setSizeOpen((current) => !current);
+              }}
+              className="flex h-7 min-w-[58px] items-center justify-center gap-1 rounded-md bg-white px-2 text-[10px] font-medium tabular-nums text-[#4A5A74] shadow-sm transition-[background-color,transform] hover:bg-[#F8FAFD] active:scale-[0.97]"
+            >
+              {style.size}px <CaretDown size={10} weight="bold" aria-hidden="true" />
+            </button>
+            <AnimatePresence>
+              {sizeOpen && (
+                <motion.div
+                  initial={{ opacity: 0, scale: 0.94, y: -4, filter: "blur(4px)" }}
+                  animate={{ opacity: 1, scale: 1, y: 0, filter: "blur(0px)" }}
+                  exit={{ opacity: 0, scale: 0.96, y: -3, filter: "blur(3px)" }}
+                  transition={{ type: "spring", bounce: 0, duration: 0.24 }}
+                  style={{ transformOrigin: "top center" }}
+                  className="absolute left-1/2 top-9 z-30 w-[112px] -translate-x-1/2 rounded-[15px] border border-white/80 bg-white/90 p-1.5 shadow-[0_18px_48px_-18px_rgba(11,18,32,0.38)] backdrop-blur-xl"
+                >
+                  {[11, 13, 15, 18, 22].map((size) => (
+                    <button
+                      key={size}
+                      type="button"
+                      onClick={() => {
+                        updateStyle({ ...style, size });
+                        setSizeOpen(false);
+                      }}
+                      className={`flex h-8 w-full items-center justify-between rounded-[10px] px-2.5 text-[11px] font-medium transition-colors ${style.size === size ? "bg-[#EAF3FF] text-[#0066FF]" : "text-[#40506B] hover:bg-black/[0.045]"}`}
+                    >
+                      <span>{size}px</span>
+                      {style.size === size && <Check size={12} weight="bold" aria-hidden="true" />}
+                    </button>
+                  ))}
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
           <button
             type="button"
             disabled={!canEdit}
@@ -706,6 +855,7 @@ export default function SchedulePage() {
   const [projectDockOpen, setProjectDockOpen] = useState(false);
   const [projectQuery, setProjectQuery] = useState("");
   const [projectPickerOpen, setProjectPickerOpen] = useState(false);
+  const [overviewEditing, setOverviewEditing] = useState(false);
   const [pageEditing, setPageEditing] = useState(false);
   const [pendingEdits, setPendingEdits] = useState<Record<string, PendingEdit>>({});
   const [savingPage, setSavingPage] = useState(false);
@@ -889,11 +1039,12 @@ export default function SchedulePage() {
   }
 
   function allowDrop(event: DragEvent) {
-    if (canEdit) event.preventDefault();
+    if (overviewEditing) event.preventDefault();
   }
 
   function dropProjectIntoPhase(event: DragEvent<HTMLElement>, phase: (typeof PROJECT_PHASES)[number]) {
     event.preventDefault();
+    if (!overviewEditing) return;
     const project = event.dataTransfer.getData(PROJECT_DRAG_TYPE)
       || event.dataTransfer.getData("text/plain")
       || draggedProject;
@@ -902,6 +1053,7 @@ export default function SchedulePage() {
   }
 
   function openProject(project: string) {
+    setOverviewEditing(false);
     resetPageEditor();
     setSelectedProject(project);
     setProjectQuery("");
@@ -932,13 +1084,16 @@ export default function SchedulePage() {
             <button
               key={item.key}
               type="button"
+              disabled={pageEditing}
               onClick={() => {
+                setOverviewEditing(false);
+                resetPageEditor();
                 setWorkspace(item.key);
                 setSelectedProject("");
                 setProjectQuery("");
                 setProjectPickerOpen(false);
               }}
-              className={`relative min-w-[165px] px-4 pb-4 pt-2 text-left outline-none transition-colors ${workspace === item.key ? "text-[#0B1220]" : "text-[#8794AA] hover:text-[#3D4A63]"}`}
+              className={`relative min-w-[165px] px-4 pb-4 pt-2 text-left outline-none transition-colors disabled:cursor-default disabled:opacity-55 ${workspace === item.key ? "text-[#0B1220]" : "text-[#8794AA] hover:text-[#3D4A63]"}`}
             >
               <span className="block text-[13px] font-semibold">{item.label}</span>
               {item.description && <span className="mt-0.5 block text-[10px]">{item.description}</span>}
@@ -949,8 +1104,13 @@ export default function SchedulePage() {
           ))}
           <button
             type="button"
-            onClick={() => setWorkspace(workspace === "overview" ? "schedules" : workspace)}
-            className={`relative min-w-[165px] px-4 pb-4 pt-2 text-left outline-none transition-colors ${workspace !== "overview" ? "text-[#0B1220]" : "text-[#8794AA] hover:text-[#3D4A63]"}`}
+            disabled={pageEditing}
+            onClick={() => {
+              setOverviewEditing(false);
+              resetPageEditor();
+              setWorkspace(workspace === "overview" ? "schedules" : workspace);
+            }}
+            className={`relative min-w-[165px] px-4 pb-4 pt-2 text-left outline-none transition-colors disabled:cursor-default disabled:opacity-55 ${workspace !== "overview" ? "text-[#0B1220]" : "text-[#8794AA] hover:text-[#3D4A63]"}`}
           >
             <span className="block truncate text-[13px] font-semibold">
               {selectedProject || "Project workspace"}
@@ -969,8 +1129,8 @@ export default function SchedulePage() {
                 return (
                   <div
                     key={item.label}
-                    draggable={canEdit}
-                    title={canEdit ? `Drag ${item.label} onto a project` : item.label}
+                    draggable={overviewEditing}
+                    title={overviewEditing ? `Drag ${item.label} onto a project` : item.label}
                     onDragStart={(event) => {
                       event.dataTransfer.effectAllowed = "copy";
                       event.dataTransfer.setData(
@@ -981,7 +1141,7 @@ export default function SchedulePage() {
                     }}
                     onDragEnd={() => setDraggedStatus(null)}
                     className={`flex h-9 items-center gap-2 rounded-lg px-2 transition-[background-color,transform,box-shadow] ${
-                      canEdit ? "cursor-grab active:cursor-grabbing" : "cursor-default"
+                      overviewEditing ? "cursor-grab active:cursor-grabbing" : "cursor-default"
                     } ${active ? "scale-[1.03] bg-white shadow-sm" : "hover:bg-white/85"}`}
                   >
                     <span
@@ -1009,6 +1169,7 @@ export default function SchedulePage() {
               <input
                 id="project-workspace-picker"
                 type="search"
+                disabled={pageEditing}
                 value={projectQuery}
                 onFocus={() => setProjectPickerOpen(true)}
                 onChange={(event) => {
@@ -1021,7 +1182,7 @@ export default function SchedulePage() {
                 }}
                 placeholder={selectedProject ? `Search project · ${selectedProject}` : "Search project"}
                 autoComplete="off"
-                className="h-10 w-full rounded-xl border border-black/[0.09] bg-[#FBFCFE] px-3.5 text-[12px] text-[#26344E] shadow-[0_8px_22px_-20px_rgba(15,23,42,0.4)] outline-none transition-colors placeholder:text-[#9AA6B8] focus:border-[#0066FF]/40 focus:bg-white"
+                className="h-10 w-full rounded-xl border border-black/[0.09] bg-[#FBFCFE] px-3.5 text-[12px] text-[#26344E] shadow-[0_8px_22px_-20px_rgba(15,23,42,0.4)] outline-none transition-colors placeholder:text-[#9AA6B8] focus:border-[#0066FF]/40 focus:bg-white disabled:cursor-not-allowed disabled:opacity-55"
               />
               <AnimatePresence>
                 {projectPickerOpen && (
@@ -1063,8 +1224,9 @@ export default function SchedulePage() {
               <button
                 key={item.key}
                 type="button"
+                disabled={pageEditing && item.key !== workspace}
                 onClick={() => setWorkspace(item.key)}
-                className={`relative shrink-0 rounded-lg px-4 py-2 text-[12px] font-medium transition-colors ${workspace === item.key ? "text-[#0B1220]" : "text-[#718096] hover:text-[#33415C]"}`}
+                className={`relative shrink-0 rounded-lg px-4 py-2 text-[12px] font-medium transition-colors disabled:cursor-default disabled:opacity-50 ${workspace === item.key ? "text-[#0B1220]" : "text-[#718096] hover:text-[#33415C]"}`}
               >
                 {workspace === item.key && (
                   <motion.span layoutId="project-workspace-active" className="absolute inset-0 rounded-lg border border-black/[0.06] bg-white shadow-sm" />
@@ -1109,7 +1271,7 @@ export default function SchedulePage() {
                               productFamily={payload?.projectMeta[project]?.productFamily}
                               owner={payload?.tables["HW Schedule"][project]?.Owner}
                               status={(payload?.tables["HW Schedule"][project]?.Status ?? "") as ProjectStatusValue}
-                              canEdit={canEdit}
+                              canEdit={overviewEditing}
                               onStart={setDraggedProject}
                               onOpen={openProject}
                               onStatusDrop={(targetProject, status) => {
@@ -1145,17 +1307,6 @@ export default function SchedulePage() {
                       />
                     ) : (
                       <span className="min-w-24 text-[11px] font-medium text-[#354158]">{payload?.tables[domain.schedule][selectedProject]?.Owner || "Not assigned"}</span>
-                    )}
-                    {domainEditAllowed && (
-                      <button
-                        type="button"
-                        disabled={savingPage}
-                        onClick={() => pageEditing ? savePageChanges() : setPageEditing(true)}
-                        className={`flex h-8 items-center gap-1.5 rounded-lg px-3 text-[10px] font-semibold transition-[background-color,color,transform] active:scale-[0.97] ${pageEditing ? "bg-[#0B1220] text-white" : "border border-black/[0.08] bg-white text-[#53627A]"}`}
-                      >
-                        <PencilSimple size={13} weight="bold" aria-hidden="true" />
-                        {savingPage ? "Saving…" : pageEditing ? "Save" : "Edit"}
-                      </button>
                     )}
                   </div>
                 </div>
@@ -1224,6 +1375,7 @@ export default function SchedulePage() {
                                 ) : (
                                   <div className="flex flex-col items-center justify-center">
                                     <ScheduleDateInput
+                                      key={`${field}:${pageEditing}`}
                                       value={value}
                                       disabled={!pageEditing}
                                       onChange={(nextValue) => stageCell(domain.schedule, selectedProject, field, nextValue)}
@@ -1431,7 +1583,35 @@ export default function SchedulePage() {
       </main>
       </motion.section>
 
-      <div className="fixed bottom-6 right-6 z-40 flex flex-col items-end gap-3">
+      {((workspace === "overview" && canEdit) || (domain && selectedProject && domainEditAllowed)) && (
+        <div className={`fixed bottom-6 z-40 flex items-center gap-2 ${workspace === "overview" ? "right-24" : "right-6"}`}>
+          {domain && selectedProject && pageEditing && Object.keys(pendingEdits).length > 0 && (
+            <span className="flex h-9 items-center rounded-full bg-[#FFF3D8] px-3 text-[11px] font-semibold text-[#9A6418] shadow-[0_10px_26px_-12px_rgba(154,100,24,0.4)]">
+              {Object.keys(pendingEdits).length} unsaved
+            </span>
+          )}
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.94 }}
+            disabled={savingPage}
+            onClick={() => {
+              if (workspace === "overview") {
+                setOverviewEditing((current) => !current);
+                setProjectDockOpen(false);
+                return;
+              }
+              if (pageEditing) void savePageChanges();
+              else setPageEditing(true);
+            }}
+            className={`flex h-12 items-center gap-2 rounded-full px-6 text-[13px] font-semibold text-white shadow-[0_14px_34px_-12px_rgba(11,18,32,0.45)] transition-colors disabled:opacity-60 ${overviewEditing || pageEditing ? "bg-[#0B1220]" : "bg-[#2563EB] hover:bg-[#1D4ED8]"}`}
+          >
+            {overviewEditing || pageEditing ? <Check size={15} weight="bold" aria-hidden="true" /> : <PencilSimple size={15} weight="bold" aria-hidden="true" />}
+            {savingPage ? "Saving…" : workspace === "overview" ? (overviewEditing ? "Done" : "Edit") : (pageEditing ? "Save" : "Edit")}
+          </motion.button>
+        </div>
+      )}
+
+      {workspace === "overview" && <div className="fixed bottom-6 right-6 z-40 flex flex-col items-end gap-3">
         <AnimatePresence>
           {projectDockOpen && (
             <motion.div
@@ -1464,7 +1644,7 @@ export default function SchedulePage() {
                       animate={{ opacity: 1, y: 0, scale: 1 }}
                       transition={{ type: "spring", stiffness: 420, damping: 32, delay: Math.min(index * 0.025, 0.2) }}
                     >
-                      <ProjectPill project={project} canEdit={canEdit} onStart={setDraggedProject} onOpen={openProject} />
+                      <ProjectPill project={project} canEdit={overviewEditing} onStart={setDraggedProject} onOpen={openProject} />
                     </motion.div>
                   ))
                 )}
@@ -1493,7 +1673,7 @@ export default function SchedulePage() {
             +
           </motion.span>
         </motion.button>
-      </div>
+      </div>}
     </div>
   );
 }
