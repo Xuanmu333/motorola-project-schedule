@@ -155,7 +155,12 @@ export async function isApprovedUser(email: string): Promise<boolean> {
 }
 
 export function permissionFor(profile: AccessProfile, page: string): AccessPermission | null {
-  return profile.permissions[page] ?? profile.permissions["*"] ?? null;
+  const direct = profile.permissions[page] ?? profile.permissions["*"] ?? null;
+  if (direct) return direct;
+  if (page === "schedule" && ["schedule-hw", "schedule-sw", "schedule-camera"].some((scope) => profile.permissions[scope])) {
+    return "view";
+  }
+  return null;
 }
 
 export async function reviewAccessRequest(

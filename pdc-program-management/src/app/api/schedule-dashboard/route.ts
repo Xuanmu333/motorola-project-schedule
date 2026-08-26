@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getEditSession, requireEditor, requireViewer } from "@/lib/auth-guard";
+import { getEditSession, requireViewer } from "@/lib/auth-guard";
 import {
   readOnepageProjectMeta,
   readProjectReference,
@@ -45,10 +45,13 @@ function withTimeout<T>(promise: Promise<T>, milliseconds: number, label: string
 export async function GET() {
   const accessGuard = await requireViewer("schedule");
   if (!accessGuard.ok) return accessGuard.response;
-  const [roadmapResult, tablesResult, sessionResult, projectMetaResult] = await Promise.allSettled([
+  const [roadmapResult, tablesResult, sessionResult, hwSessionResult, swSessionResult, cameraSessionResult, projectMetaResult] = await Promise.allSettled([
     withTimeout(readRoadmap(), 10_000, "Roadmap"),
     withTimeout(readScheduleDashboardTables(), 10_000, "Schedule sheets"),
     withTimeout(getEditSession("schedule"), 4_000, "Session"),
+    withTimeout(getEditSession("schedule-hw"), 4_000, "HW session"),
+    withTimeout(getEditSession("schedule-sw"), 4_000, "SW session"),
+    withTimeout(getEditSession("schedule-camera"), 4_000, "Camera session"),
     withTimeout(
       Promise.all([
         readProjectReference().catch(() => ({})),
@@ -69,6 +72,10 @@ export async function GET() {
       ? tablesResult.value
       : dashboardCache?.tables ?? emptyTables();
     const session = sessionResult.status === "fulfilled" ? sessionResult.value : null;
+    const parentCanEdit = session?.canEdit ?? false;
+    const hwSession = hwSessionResult.status === "fulfilled" ? hwSessionResult.value : null;
+    const swSession = swSessionResult.status === "fulfilled" ? swSessionResult.value : null;
+    const cameraSession = cameraSessionResult.status === "fulfilled" ? cameraSessionResult.value : null;
     const projectMeta = projectMetaResult.status === "fulfilled"
       ? projectMetaResult.value
       : dashboardCache?.projectMeta ?? {};
@@ -110,7 +117,12 @@ export async function GET() {
         roadmapProjects: [...roadmapProjects].sort(),
         projectMeta,
         tables,
-        canEdit: session?.canEdit ?? false,
+        canEdit: parentCanEdit,
+        canEditScopes: {
+          hw: parentCanEdit || (hwSession?.canEdit ?? false),
+          sw: parentCanEdit || (swSession?.canEdit ?? false),
+          camera: parentCanEdit || (cameraSession?.canEdit ?? false),
+        },
         email: session?.email ?? null,
         ...(syncWarning ? { syncWarning } : {}),
       },
@@ -126,9 +138,6 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
-  const guard = await requireEditor("schedule");
-  if (!guard.ok) return guard.response;
-
   let body: { sheet?: string; project?: string; field?: string; value?: string };
   try {
     body = await request.json();
@@ -147,6 +156,20 @@ export async function POST(request: Request) {
     );
   }
 
+  const scope = sheet.startsWith("HW ")
+    ? "schedule-hw"
+    : sheet.startsWith("SW ")
+      ? "schedule-sw"
+      : "schedule-camera";
+  const [parentSession, scopedSession] = await Promise.all([
+    getEditSession("schedule"),
+    getEditSession(scope),
+  ]);
+  if (!parentSession) return NextResponse.json({ error: "未登录,请先登录" }, { status: 401 });
+  if (!parentSession.canEdit && !scopedSession?.canEdit) {
+    return NextResponse.json({ error: `无编辑权限(${parentSession.email})` }, { status: 403 });
+  }
+
   const allowedFields = SCHEDULE_TABLES[sheet] as readonly string[];
   if (!allowedFields.includes(field) || field === "Project") {
     return NextResponse.json({ error: `字段不属于 ${sheet}: ${field}` }, { status: 400 });
@@ -161,7 +184,7 @@ export async function POST(request: Request) {
   if (field === "Phase" && !(PROJECT_PHASES as readonly string[]).includes(value)) {
     return NextResponse.json({ error: "无效的项目阶段" }, { status: 400 });
   }
-  if (sheet.endsWith("Heatmap") && value) {
+  if (sheet.endsWith("Heatmap") && value && !field.endsWith(" Label") && field !== "Options Config") {
     const riskLevels: readonly RiskLevel[] = ["low", "middle", "high"];
     if (!riskLevels.includes(value as RiskLevel)) {
       return NextResponse.json({ error: "无效的风险等级" }, { status: 400 });

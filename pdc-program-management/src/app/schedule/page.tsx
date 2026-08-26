@@ -1,9 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useState, type DragEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   CheckCircle,
+  LinkSimple,
+  PencilSimple,
+  Plus,
+  Trash,
   Warning,
 } from "@phosphor-icons/react";
 import {
@@ -34,6 +38,9 @@ type IssueSheet = keyof typeof ISSUE_FIELDS;
 type DomainWorkspace = "schedules" | "heatmaps" | "briefs";
 type IssueTextStyle = { color: string; size: number; bold: boolean };
 type ProjectStatusValue = "" | "on_track" | "middle_risk" | "high_risk";
+type PendingEdit = { sheet: ScheduleSheetName; project: string; field: string; value: string };
+type SwHeatmapCustomOption = { id: string; label: string; risk: RiskLevel };
+type SwHeatmapConfig = { hidden: string[]; custom: SwHeatmapCustomOption[] };
 
 const PROJECT_DRAG_TYPE = "application/x-pdc-project";
 const STATUS_DRAG_TYPE = "application/x-pdc-status";
@@ -86,6 +93,82 @@ const DOMAIN_MILESTONES: Record<DomainWorkspace, readonly string[]> = {
 };
 
 const DEFAULT_ISSUE_STYLE: IssueTextStyle = { color: "#33415C", size: 13, bold: false };
+const SW_REGIONS = ["ROW", "NA", "PRC", "JP"] as const;
+const ISSUE_COLORS = [
+  "#111111", "#3F3F46", "#71717A", "#A1A1AA", "#D4D4D8", "#F4F4F5", "#FFFFFF",
+  "#B42318", "#DC2626", "#F97316", "#F59E0B", "#A3E635", "#22C55E", "#2DD4BF", "#38BDF8", "#2563EB", "#4F46E5", "#7C3AED", "#C026D3",
+  "#7F1D1D", "#9A3412", "#854D0E", "#3F6212", "#166534", "#115E59", "#075985", "#1E3A8A", "#312E81", "#581C87", "#701A75",
+  "#FCA5A5", "#FDBA74", "#FDE68A", "#BEF264", "#86EFAC", "#99F6E4", "#7DD3FC", "#93C5FD", "#A5B4FC", "#C4B5FD", "#F0ABFC",
+  "#9F1239", "#C2410C", "#A16207", "#4D7C0F", "#15803D", "#0F766E", "#0369A1", "#1D4ED8", "#4338CA", "#6D28D9", "#A21CAF",
+] as const;
+
+const ISSUE_LINK_PATTERN = /\[([^\]]+)\]\((https?:\/\/[^)\s]+|mailto:[^)\s]+)\)/g;
+const ISSUE_LINK_TEST = /\[([^\]]+)\]\((https?:\/\/[^)\s]+|mailto:[^)\s]+)\)/;
+
+function normalizeIssueLink(value: string): string | null {
+  const candidate = value.trim();
+  if (!candidate) return null;
+  const normalized = /^(https?:\/\/|mailto:)/i.test(candidate) ? candidate : `https://${candidate}`;
+  try {
+    const parsed = new URL(normalized);
+    return ["http:", "https:", "mailto:"].includes(parsed.protocol) ? normalized : null;
+  } catch {
+    return null;
+  }
+}
+
+function issueTextWithLinks(value: string) {
+  const parts = [];
+  let cursor = 0;
+  for (const match of value.matchAll(ISSUE_LINK_PATTERN)) {
+    const index = match.index ?? 0;
+    if (index > cursor) parts.push(value.slice(cursor, index));
+    parts.push(
+      <a
+        key={`${index}:${match[2]}`}
+        href={match[2]}
+        target="_blank"
+        rel="noreferrer"
+        className="font-semibold text-[#0066FF] underline decoration-[#0066FF]/35 underline-offset-2"
+      >
+        {match[1]}
+      </a>,
+    );
+    cursor = index + match[0].length;
+  }
+  if (cursor < value.length) parts.push(value.slice(cursor));
+  return parts;
+}
+
+function parseSwRegions(value: string): Array<(typeof SW_REGIONS)[number]> {
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return SW_REGIONS.filter((region) => parsed.includes(region));
+  } catch {
+    return [];
+  }
+}
+
+function parseSwHeatmapConfig(value: string): SwHeatmapConfig {
+  try {
+    const parsed = JSON.parse(value) as Partial<SwHeatmapConfig>;
+    const hidden = Array.isArray(parsed.hidden)
+      ? parsed.hidden.filter((field): field is string => typeof field === "string")
+      : [];
+    const custom = Array.isArray(parsed.custom)
+      ? parsed.custom.filter((item): item is SwHeatmapCustomOption =>
+        Boolean(item)
+        && typeof item.id === "string"
+        && typeof item.label === "string"
+        && ["low", "middle", "high"].includes(item.risk),
+      )
+      : [];
+    return { hidden, custom };
+  } catch {
+    return { hidden: [], custom: [] };
+  }
+}
 
 function parseIssueStyle(value: string): IssueTextStyle {
   try {
@@ -253,6 +336,121 @@ function scheduleGap(porValue: string, cwvValue: string): number | null {
   return Math.round((por.getTime() - cwv.getTime()) / millisecondsPerDay);
 }
 
+function scheduleField(milestone: string, row: "POR" | "CWV", region?: (typeof SW_REGIONS)[number]): string {
+  if (!region || region === "ROW") return row === "POR" ? milestone : `${milestone} CWV`;
+  return `${milestone} ${region} ${row}`;
+}
+
+function ScheduleDateInput({
+  value,
+  disabled,
+  onChange,
+}: {
+  value: string;
+  disabled: boolean;
+  onChange: (value: string) => void;
+}) {
+  const [active, setActive] = useState(Boolean(value));
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (active && !value) {
+      try {
+        inputRef.current?.showPicker?.();
+      } catch {
+        // Browsers without an imperative picker still open it from the focused date input.
+      }
+    }
+  }, [active, value]);
+
+  return (
+    <input
+      ref={inputRef}
+      type={active || value ? "date" : "text"}
+      value={dateInputValue(value)}
+      disabled={disabled}
+      aria-label="Schedule date"
+      onFocus={() => setActive(true)}
+      onBlur={() => {
+        if (!value) setActive(false);
+      }}
+      onChange={(event) => onChange(event.target.value)}
+      className="h-9 w-full min-w-[124px] appearance-none border-0 bg-transparent px-1 text-center text-[11px] text-[#26344E] outline-none focus:bg-[#F7FAFF] disabled:bg-transparent [&::-webkit-calendar-picker-indicator]:ml-0 [&::-webkit-calendar-picker-indicator]:opacity-45"
+    />
+  );
+}
+
+function HeatmapCell({
+  field,
+  display,
+  group,
+  risk,
+  canEdit,
+  canRename = false,
+  onRiskDrop,
+  onLabelSave,
+  onDelete,
+}: {
+  field: string;
+  display: string;
+  group: string;
+  risk: RiskLevel;
+  canEdit: boolean;
+  canRename?: boolean;
+  onRiskDrop: (field: string) => void;
+  onLabelSave?: (value: string) => void;
+  onDelete?: () => void;
+}) {
+  const reference = REFERENCE_LINKS[display];
+  return (
+    <div
+      onDragOver={(event) => {
+        if (!canEdit) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+      }}
+      onDrop={(event) => {
+        event.preventDefault();
+        if (canEdit) onRiskDrop(field);
+      }}
+      className={`relative flex min-h-[82px] flex-col items-center justify-center rounded-xl border border-black/[0.07] p-3 text-center ${canEdit ? "cursor-copy" : "cursor-default"}`}
+      style={{ backgroundColor: RISK_STYLE[risk].tint }}
+    >
+      <div className="flex w-full items-center justify-center">
+        <span className="text-[8px] font-semibold uppercase tracking-[0.13em] text-[#8794AA]">{group}</span>
+        <span className="absolute right-3 top-3 h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: RISK_STYLE[risk].color }} />
+      </div>
+      {onDelete && (
+        <button
+          type="button"
+          aria-label={`Delete ${display}`}
+          title="Delete option"
+          onClick={onDelete}
+          className="absolute left-2.5 top-2.5 grid h-6 w-6 place-items-center rounded-md bg-white/75 text-[#D55252] shadow-sm transition-transform active:scale-[0.94]"
+        >
+          <Trash size={12} weight="bold" aria-hidden="true" />
+        </button>
+      )}
+      {canRename ? (
+        <input
+          type="text"
+          value={display}
+          aria-label={`Edit ${field} label`}
+          onChange={(event) => {
+            const nextLabel = event.currentTarget.value.trim();
+            if (nextLabel && nextLabel !== display) onLabelSave?.(nextLabel);
+          }}
+          className="mt-2 h-8 w-full rounded-md border border-black/[0.07] bg-white/70 px-2 text-center text-[11px] font-semibold text-[#26344E] outline-none focus:border-[#0066FF]/40 focus:bg-white"
+        />
+      ) : reference ? (
+        <a href={reference} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()} className="mt-3 block text-center text-[11px] font-semibold text-[#26344E]">{display}</a>
+      ) : (
+        <p className="mt-3 text-center text-[11px] font-semibold text-[#26344E]">{display}</p>
+      )}
+    </div>
+  );
+}
+
 function IssueEditor({
   field,
   sheet,
@@ -271,31 +469,118 @@ function IssueEditor({
   onSave: (sheet: ScheduleSheetName, project: string, field: string, value: string) => void;
 }) {
   const [style, setStyle] = useState<IssueTextStyle>(() => parseIssueStyle(formatValue));
+  const [colorOpen, setColorOpen] = useState(false);
+  const [linkOpen, setLinkOpen] = useState(false);
+  const [linkLabel, setLinkLabel] = useState("");
+  const [linkUrl, setLinkUrl] = useState("");
+  const [linkError, setLinkError] = useState("");
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const linkSelectionRef = useRef({ start: 0, end: 0 });
 
   function updateStyle(next: IssueTextStyle) {
     setStyle(next);
     onSave(sheet, project, `${field} Format`, JSON.stringify(next));
   }
 
+  function openLinkEditor() {
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+    const start = textarea.selectionStart;
+    const end = textarea.selectionEnd;
+    linkSelectionRef.current = { start, end };
+    setLinkLabel(textarea.value.slice(start, end));
+    setLinkUrl("");
+    setLinkError("");
+    setColorOpen(false);
+    setLinkOpen(true);
+  }
+
+  function insertLink() {
+    const textarea = textareaRef.current;
+    const normalizedUrl = normalizeIssueLink(linkUrl);
+    if (!textarea || !normalizedUrl) {
+      setLinkError("Enter a valid web or email address.");
+      return;
+    }
+    const { start, end } = linkSelectionRef.current;
+    const label = (linkLabel.trim() || normalizedUrl).replaceAll("[", "").replaceAll("]", "");
+    const linkedText = `[${label}](${normalizedUrl})`;
+    const nextValue = `${textarea.value.slice(0, start)}${linkedText}${textarea.value.slice(end)}`;
+    textarea.value = nextValue;
+    setLinkOpen(false);
+    onSave(sheet, project, field, nextValue);
+    requestAnimationFrame(() => {
+      textarea.focus();
+      const nextCursor = start + linkedText.length;
+      textarea.setSelectionRange(nextCursor, nextCursor);
+    });
+  }
+
+  function closeLinkEditor() {
+    const currentValue = textareaRef.current?.value ?? value;
+    setLinkOpen(false);
+    if (currentValue !== value) onSave(sheet, project, field, currentValue);
+  }
+
+  if (!canEdit) {
+    return (
+      <article className="border-b border-black/[0.06] py-5 last:border-b-0">
+        <h3 className="text-[13px] font-semibold text-[#26344E]">{field}</h3>
+        <div
+          className="mt-2 whitespace-pre-wrap leading-6 text-[#33415C]"
+          style={{ color: style.color, fontSize: `${style.size}px`, fontWeight: style.bold ? 700 : 400 }}
+        >
+          {value ? issueTextWithLinks(value) : <span className="font-normal text-[#A0AEC0]">No update</span>}
+        </div>
+      </article>
+    );
+  }
+
   return (
     <div className="rounded-2xl border border-black/[0.07] bg-white p-4 shadow-[0_16px_36px_-32px_rgba(11,18,32,0.55)]">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <p className="text-[12px] font-semibold text-[#26344E]">{field}</p>
-          <p className="mt-1 text-[9px] uppercase tracking-[0.13em] text-[#A0AEC0]">{sheet} · {project}</p>
-        </div>
-        <div className="flex items-center gap-1 rounded-lg border border-black/[0.07] bg-[#F5F7FA] p-1" aria-label={`${field} text formatting`}>
-          <label className="grid h-7 w-8 cursor-pointer place-items-center rounded-md bg-white text-[11px] font-semibold shadow-sm" title="Text color">
+        <p className="text-[12px] font-semibold text-[#26344E]">{field}</p>
+        <div className="relative flex items-center gap-1 rounded-lg border border-black/[0.07] bg-[#F5F7FA] p-1" aria-label={`${field} text formatting`}>
+          <button
+            type="button"
+            disabled={!canEdit}
+            title="Text color"
+            aria-expanded={colorOpen}
+            onClick={() => {
+              setLinkOpen(false);
+              setColorOpen((current) => !current);
+            }}
+            className="relative grid h-7 w-8 place-items-center rounded-md bg-white text-[11px] font-semibold shadow-sm"
+          >
             A
-            <span className="absolute mt-4 h-0.5 w-3" style={{ backgroundColor: style.color }} />
-            <input
-              type="color"
-              value={style.color}
-              disabled={!canEdit}
-              onChange={(event) => updateStyle({ ...style, color: event.target.value })}
-              className="sr-only"
-            />
-          </label>
+            <span className="absolute bottom-1 h-0.5 w-3" style={{ backgroundColor: style.color }} />
+          </button>
+          <AnimatePresence>
+            {colorOpen && (
+              <motion.div
+                initial={{ opacity: 0, y: -4, scale: 0.97 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: -3, scale: 0.98 }}
+                transition={{ duration: 0.12 }}
+                className="absolute right-0 top-9 z-30 grid w-[238px] grid-cols-11 gap-1 rounded-xl border border-black/[0.09] bg-white p-2.5 shadow-[0_18px_45px_-16px_rgba(15,23,42,0.38)]"
+              >
+                {ISSUE_COLORS.map((color) => (
+                  <button
+                    key={color}
+                    type="button"
+                    title={color}
+                    aria-label={`Use text color ${color}`}
+                    onClick={() => {
+                      updateStyle({ ...style, color });
+                      setColorOpen(false);
+                    }}
+                    className={`h-4 w-4 rounded-full border transition-transform hover:scale-125 ${style.color.toUpperCase() === color ? "ring-2 ring-[#0066FF] ring-offset-1" : "border-black/10"}`}
+                    style={{ backgroundColor: color }}
+                  />
+                ))}
+              </motion.div>
+            )}
+          </AnimatePresence>
           <select
             aria-label="Font size"
             value={style.size}
@@ -315,20 +600,86 @@ function IssueEditor({
           >
             B
           </button>
+          <button
+            type="button"
+            disabled={!canEdit}
+            title="Insert link"
+            aria-label="Insert link"
+            aria-expanded={linkOpen}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={openLinkEditor}
+            className={`grid h-7 w-8 place-items-center rounded-md transition-colors ${linkOpen ? "bg-[#0B1220] text-white" : "bg-white text-[#33415C] shadow-sm"}`}
+          >
+            <LinkSimple size={15} weight="bold" aria-hidden="true" />
+          </button>
+          <AnimatePresence>
+            {linkOpen && (
+              <motion.div
+                initial={{ opacity: 0, y: -4, scale: 0.97 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: -3, scale: 0.98 }}
+                transition={{ duration: 0.12 }}
+                className="absolute right-0 top-9 z-30 w-[280px] rounded-xl border border-black/[0.09] bg-white p-3 shadow-[0_18px_45px_-16px_rgba(15,23,42,0.38)]"
+              >
+                <label className="block text-[9px] font-semibold uppercase tracking-[0.12em] text-[#8794AA]">
+                  Link text
+                  <input
+                    type="text"
+                    value={linkLabel}
+                    onChange={(event) => setLinkLabel(event.target.value)}
+                    placeholder="Displayed text"
+                    className="mt-1.5 h-9 w-full rounded-lg border border-black/[0.08] bg-[#FBFCFE] px-2.5 text-[11px] normal-case tracking-normal text-[#26344E] outline-none focus:border-[#0066FF]/45 focus:bg-white"
+                  />
+                </label>
+                <label className="mt-2.5 block text-[9px] font-semibold uppercase tracking-[0.12em] text-[#8794AA]">
+                  URL
+                  <input
+                    type="url"
+                    value={linkUrl}
+                    autoFocus
+                    onChange={(event) => {
+                      setLinkUrl(event.target.value);
+                      setLinkError("");
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        insertLink();
+                      }
+                      if (event.key === "Escape") closeLinkEditor();
+                    }}
+                    placeholder="https://…"
+                    className="mt-1.5 h-9 w-full rounded-lg border border-black/[0.08] bg-[#FBFCFE] px-2.5 text-[11px] normal-case tracking-normal text-[#26344E] outline-none focus:border-[#0066FF]/45 focus:bg-white"
+                  />
+                </label>
+                {linkError && <p className="mt-1.5 text-[10px] text-[#D93F3F]">{linkError}</p>}
+                <div className="mt-3 flex justify-end gap-2">
+                  <button type="button" onClick={closeLinkEditor} className="h-8 rounded-lg px-3 text-[10px] font-semibold text-[#65748B] hover:bg-[#F4F6F9]">Cancel</button>
+                  <button type="button" onClick={insertLink} className="h-8 rounded-lg bg-[#0B1220] px-3 text-[10px] font-semibold text-white active:scale-[0.97]">Insert link</button>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
       </div>
       <textarea
-        key={`${project}:${field}:${value}`}
-        defaultValue={value}
+        ref={textareaRef}
+        value={value}
         disabled={!canEdit}
-        onBlur={(event) => {
-          if (event.currentTarget.value !== value) onSave(sheet, project, field, event.currentTarget.value);
-        }}
+        onChange={(event) => onSave(sheet, project, field, event.currentTarget.value)}
         rows={sheet === "Camera Issues" ? 5 : 7}
         placeholder="Add the latest signal, owner, decision, and next action…"
         className="mt-3 w-full resize-y rounded-xl border border-black/[0.08] bg-[#FBFCFE] px-3.5 py-3 leading-6 outline-none transition-colors placeholder:text-[#B3BDCC] focus:border-[#0066FF]/45 focus:bg-white disabled:cursor-default"
         style={{ color: style.color, fontSize: `${style.size}px`, fontWeight: style.bold ? 700 : 400 }}
       />
+      {ISSUE_LINK_TEST.test(value) && (
+        <div
+          className="mt-2 whitespace-pre-wrap rounded-xl border border-black/[0.06] bg-[#F7F9FC] px-3.5 py-3 leading-6 text-[#33415C]"
+          style={{ color: style.color, fontSize: `${style.size}px`, fontWeight: style.bold ? 700 : 400 }}
+        >
+          {issueTextWithLinks(value)}
+        </div>
+      )}
     </div>
   );
 }
@@ -355,6 +706,10 @@ export default function SchedulePage() {
   const [projectDockOpen, setProjectDockOpen] = useState(false);
   const [projectQuery, setProjectQuery] = useState("");
   const [projectPickerOpen, setProjectPickerOpen] = useState(false);
+  const [pageEditing, setPageEditing] = useState(false);
+  const [pendingEdits, setPendingEdits] = useState<Record<string, PendingEdit>>({});
+  const [savingPage, setSavingPage] = useState(false);
+  const [newHeatmapItem, setNewHeatmapItem] = useState("");
 
   useEffect(() => {
     let cancelled = false;
@@ -380,11 +735,26 @@ export default function SchedulePage() {
     };
   }, []);
 
-  const canEdit = payload?.canEdit ?? false;
-  const roadmapProjects = useMemo(() => payload?.roadmapProjects ?? [], [payload?.roadmapProjects]);
   const domain = workspace === "schedules" || workspace === "heatmaps" || workspace === "briefs"
     ? DOMAIN_CONFIG[workspace]
     : null;
+  const canEdit = payload?.canEdit ?? false;
+  const domainEditAllowed = domain
+    ? payload?.canEditScopes?.[domain.label === "HW" ? "hw" : domain.label === "SW" ? "sw" : "camera"] ?? canEdit
+    : false;
+  const roadmapProjects = useMemo(() => payload?.roadmapProjects ?? [], [payload?.roadmapProjects]);
+  const swRegions = useMemo(
+    () => parseSwRegions(payload?.tables["SW Schedule"][selectedProject]?.["Regions Config"] ?? ""),
+    [payload, selectedProject],
+  );
+  const swHeatmapConfig = useMemo(
+    () => parseSwHeatmapConfig(payload?.tables["SW Heatmap"][selectedProject]?.["Options Config"] ?? ""),
+    [payload, selectedProject],
+  );
+  const showSwRegionColumn = domain?.schedule === "SW Schedule" && swRegions.length > 0;
+  const displayedScheduleRegions: Array<(typeof SW_REGIONS)[number] | undefined> = showSwRegionColumn
+    ? swRegions
+    : [undefined];
 
   const phaseGroups = useMemo(() => {
     const groups = Object.fromEntries(PROJECT_PHASES.map((phase) => [phase, [] as string[]])) as Record<
@@ -451,6 +821,47 @@ export default function SchedulePage() {
     });
   }
 
+  function stageCell(sheet: ScheduleSheetName, project: string, field: string, value: string) {
+    if (!pageEditing || !domainEditAllowed) return;
+    setLocalCell(sheet, project, field, value);
+    const key = `${sheet}:${project}:${field}`;
+    setPendingEdits((current) => ({ ...current, [key]: { sheet, project, field, value } }));
+  }
+
+  async function savePageChanges() {
+    const edits = Object.values(pendingEdits);
+    if (!domainEditAllowed) return;
+    if (edits.length === 0) {
+      setPageEditing(false);
+      return;
+    }
+    setSavingPage(true);
+    setMessage(null);
+    try {
+      for (const edit of edits) {
+        const response = await fetch("/api/schedule-dashboard", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(edit),
+        });
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.error ?? "Save failed");
+      }
+      setPendingEdits({});
+      setPageEditing(false);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Save failed");
+    } finally {
+      setSavingPage(false);
+    }
+  }
+
+  function resetPageEditor() {
+    setPageEditing(false);
+    setPendingEdits({});
+    setNewHeatmapItem("");
+  }
+
   async function saveCell(sheet: ScheduleSheetName, project: string, field: string, value: string) {
     if (!canEdit) {
       setMessage("Sign in with an approved account to edit Schedule data.");
@@ -491,6 +902,7 @@ export default function SchedulePage() {
   }
 
   function openProject(project: string) {
+    resetPageEditor();
     setSelectedProject(project);
     setProjectQuery("");
     setProjectPickerOpen(false);
@@ -509,11 +921,11 @@ export default function SchedulePage() {
   }
 
   return (
-    <div className="flex min-h-[calc(100vh-72px)] flex-col bg-[#fafafa] px-5 pb-4 pt-4 text-[#0B1220] sm:px-8 lg:px-10">
+    <div className="flex h-[calc(100vh-72px)] flex-col overflow-hidden bg-[#fafafa] px-5 pb-4 pt-4 text-[#0B1220] sm:px-8 lg:px-10">
       <motion.section
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
-        className="min-h-0 w-full flex-1 overflow-hidden rounded-2xl bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03),0_16px_48px_-20px_rgba(15,23,42,0.10)]"
+        className="flex min-h-0 w-full flex-1 flex-col overflow-hidden rounded-2xl bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03),0_16px_48px_-20px_rgba(15,23,42,0.10)]"
       >
         <div className="relative z-20 flex gap-1 overflow-visible border-b border-black/[0.06] px-4 pt-3 sm:px-6 lg:px-8">
           {workspaceItems.map((item) => (
@@ -644,7 +1056,7 @@ export default function SchedulePage() {
             </div>
           )}
         </div>
-      <main className="px-6 py-8 lg:px-8">
+      <main className="min-h-0 flex-1 overflow-y-auto px-6 py-8 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden lg:px-8">
         {workspace !== "overview" && selectedProject && (
           <div className="mb-7 flex max-w-full overflow-x-auto rounded-xl border border-black/[0.07] bg-[#F2F5FA] p-1">
             {projectWorkspaceItems.map((item) => (
@@ -719,66 +1131,102 @@ export default function SchedulePage() {
             <motion.div key={workspace} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -5 }}>
               <div className="overflow-hidden rounded-2xl border border-black/[0.07] bg-white shadow-[0_18px_50px_-38px_rgba(11,18,32,0.55)]">
                 <div className="flex items-center justify-between border-b border-black/[0.06] px-5 py-4">
-                  <div>
-                    <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#0066FF]">Schedule</p>
-                    <p className="mt-1 text-[13px] font-medium text-[#26344E]">{domain.schedule} · {selectedProject}</p>
+                  <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#0066FF]">Schedule</p>
+                  <div className="flex items-center gap-2">
+                    <label className="text-[10px] font-semibold uppercase tracking-[0.13em] text-[#8794AA]" htmlFor={`${domain.schedule}-owner`}>Owner</label>
+                    {pageEditing ? (
+                      <input
+                        id={`${domain.schedule}-owner`}
+                        type="text"
+                        value={payload?.tables[domain.schedule][selectedProject]?.Owner ?? ""}
+                        onChange={(event) => stageCell(domain.schedule, selectedProject, "Owner", event.currentTarget.value)}
+                        placeholder="Enter owner"
+                        className="h-8 w-40 rounded-lg border border-black/[0.08] bg-[#FBFCFE] px-2.5 text-[11px] text-[#26344E] outline-none focus:border-[#0066FF]/45 focus:bg-white"
+                      />
+                    ) : (
+                      <span className="min-w-24 text-[11px] font-medium text-[#354158]">{payload?.tables[domain.schedule][selectedProject]?.Owner || "Not assigned"}</span>
+                    )}
+                    {domainEditAllowed && (
+                      <button
+                        type="button"
+                        disabled={savingPage}
+                        onClick={() => pageEditing ? savePageChanges() : setPageEditing(true)}
+                        className={`flex h-8 items-center gap-1.5 rounded-lg px-3 text-[10px] font-semibold transition-[background-color,color,transform] active:scale-[0.97] ${pageEditing ? "bg-[#0B1220] text-white" : "border border-black/[0.08] bg-white text-[#53627A]"}`}
+                      >
+                        <PencilSimple size={13} weight="bold" aria-hidden="true" />
+                        {savingPage ? "Saving…" : pageEditing ? "Save" : "Edit"}
+                      </button>
+                    )}
                   </div>
-                  <span className="text-[11px] text-[#8794AA]">Scroll horizontally to review every gate</span>
                 </div>
-                {domain.schedule === "HW Schedule" && (
-                  <div className="flex items-center gap-3 border-b border-black/[0.06] bg-[#FBFCFE] px-5 py-3">
-                    <label className="text-[10px] font-semibold uppercase tracking-[0.13em] text-[#8794AA]" htmlFor="hw-schedule-owner">Owner</label>
-                    <input
-                      id="hw-schedule-owner"
-                      key={`${selectedProject}:${payload?.tables[domain.schedule][selectedProject]?.Owner ?? ""}`}
-                      type="text"
-                      defaultValue={payload?.tables[domain.schedule][selectedProject]?.Owner ?? ""}
-                      disabled={!canEdit}
-                      onBlur={(event) => {
-                        const value = payload?.tables[domain.schedule][selectedProject]?.Owner ?? "";
-                        if (event.currentTarget.value !== value) saveCell(domain.schedule, selectedProject, "Owner", event.currentTarget.value);
-                      }}
-                      placeholder="Enter owner"
-                      className="h-8 w-52 rounded-lg border border-black/[0.08] bg-white px-2.5 text-[11px] text-[#26344E] outline-none focus:border-[#0066FF]/45 disabled:bg-[#F4F6F9]"
-                    />
+                {domain.schedule === "SW Schedule" && pageEditing && (
+                  <div className="flex items-center gap-2 border-b border-black/[0.06] bg-[#FBFCFE] px-5 py-2.5">
+                    <span className="mr-1 text-[10px] font-semibold uppercase tracking-[0.13em] text-[#8794AA]">Optional regions</span>
+                    {SW_REGIONS.map((region) => {
+                      const selected = swRegions.includes(region);
+                      return (
+                        <button
+                          key={region}
+                          type="button"
+                          aria-pressed={selected}
+                          onClick={() => {
+                            const next = selected ? swRegions.filter((item) => item !== region) : [...swRegions, region];
+                            stageCell("SW Schedule", selectedProject, "Regions Config", JSON.stringify(next));
+                          }}
+                          className={`h-7 rounded-full border px-3 text-[10px] font-semibold transition-colors ${selected ? "border-[#0066FF]/25 bg-[#EAF3FF] text-[#0066FF]" : "border-black/[0.07] bg-white text-[#718096]"}`}
+                        >
+                          {region}
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
                 <div className="overflow-x-auto">
-                  <table className="min-w-max border-separate border-spacing-0 text-left">
+                  <table className="min-w-max border-separate border-spacing-0 text-center align-middle">
                     <thead>
                       <tr>
-                        <th className="sticky left-0 z-10 w-[78px] min-w-[78px] border-b border-r border-black/[0.07] bg-white px-4 py-3 text-[10px] font-semibold uppercase tracking-[0.12em] text-[#8794AA]">Plan</th>
+                        {showSwRegionColumn && (
+                          <th className="sticky left-0 z-20 w-[78px] min-w-[78px] border-b border-r border-black/[0.07] bg-white px-3 py-3 text-center text-[10px] font-semibold uppercase tracking-[0.12em] text-[#8794AA]">Region</th>
+                        )}
+                        <th className={`sticky z-10 w-[78px] min-w-[78px] border-b border-r border-black/[0.07] bg-white px-3 py-3 text-center text-[10px] font-semibold uppercase tracking-[0.12em] text-[#8794AA] ${showSwRegionColumn ? "left-[78px]" : "left-0"}`}>Plan</th>
                         {DOMAIN_MILESTONES[workspace as DomainWorkspace].map((milestone) => (
-                          <th key={milestone} className="w-[142px] min-w-[142px] border-b border-r border-black/[0.06] bg-white px-3 py-3 text-[11px] font-semibold text-[#4A5A74] last:border-r-0">{milestone}</th>
+                          <th key={milestone} className="h-12 w-[142px] min-w-[142px] border-b border-r border-black/[0.06] bg-white px-3 py-3 text-center align-middle text-[11px] font-semibold text-[#4A5A74] last:border-r-0">{milestone}</th>
                         ))}
                       </tr>
                     </thead>
                     <tbody>
-                      {(["POR", "CWV", "Gap"] as const).map((row) => (
-                        <tr key={row}>
-                          <th className="sticky left-0 z-10 border-b border-r border-black/[0.07] bg-[#FBFCFE] px-4 py-3 text-[11px] font-semibold text-[#354158] last:border-b-0">{row}</th>
+                      {displayedScheduleRegions.flatMap((region) =>
+                        (["POR", "CWV", "Gap"] as const).map((row, rowIndex) => (
+                        <tr key={`${region ?? domain.label}:${row}`}>
+                          {showSwRegionColumn && region && rowIndex === 0 && (
+                            <th rowSpan={3} className="sticky left-0 z-20 border-b border-r border-black/[0.07] bg-[#F5F8FC] px-2 py-3 text-center align-middle text-[11px] font-semibold text-[#26344E]">
+                              {payload?.tables[domain.schedule][selectedProject]?.[`Region ${region} Label`] || region}
+                            </th>
+                          )}
+                          <th className={`sticky z-10 h-14 border-b border-r border-black/[0.07] bg-[#FBFCFE] px-3 py-3 text-center align-middle text-[11px] font-semibold text-[#354158] ${showSwRegionColumn ? "left-[78px]" : "left-0"}`}>{row}</th>
                           {DOMAIN_MILESTONES[workspace as DomainWorkspace].map((milestone) => {
-                            const porValue = payload?.tables[domain.schedule][selectedProject]?.[milestone] ?? "";
-                            const cwvField = `${milestone} CWV`;
+                            const porField = scheduleField(milestone, "POR", region);
+                            const cwvField = scheduleField(milestone, "CWV", region);
+                            const porValue = payload?.tables[domain.schedule][selectedProject]?.[porField] ?? "";
                             const cwvValue = payload?.tables[domain.schedule][selectedProject]?.[cwvField] ?? "";
                             const gap = scheduleGap(porValue, cwvValue);
-                            const field = row === "POR" ? milestone : cwvField;
+                            const field = row === "POR" ? porField : cwvField;
                             const value = row === "POR" ? porValue : cwvValue;
                             const key = `${domain.schedule}:${selectedProject}:${field}`;
                             return (
-                              <td key={`${row}:${milestone}`} className="border-b border-r border-black/[0.06] bg-white px-2 py-2 last:border-r-0">
+                              <td key={`${region ?? domain.label}:${row}:${milestone}`} className="h-14 border-b border-r border-black/[0.06] bg-white px-2 py-2 text-center align-middle last:border-r-0">
                                 {row === "Gap" ? (
-                                  <span className={`inline-flex min-w-10 justify-center rounded-md px-2 py-1 text-[11px] font-semibold tabular-nums ${gap == null ? "bg-[#F2F4F7] text-[#A0AEC0]" : gap < 0 ? "bg-[#FFE9E7] text-[#D93F3F]" : "bg-[#EAF8F0] text-[#208B59]"}`}>
-                                    {gap == null ? "—" : gap}
-                                  </span>
+                                  gap == null ? null : (
+                                    <span className={`inline-flex min-w-10 justify-center rounded-md px-2 py-1 text-[11px] font-semibold tabular-nums ${gap < 0 ? "bg-[#FFE9E7] text-[#D93F3F]" : "bg-[#EAF8F0] text-[#208B59]"}`}>
+                                      {gap}
+                                    </span>
+                                  )
                                 ) : (
-                                  <div>
-                                    <input
-                                      type="date"
-                                      value={dateInputValue(value)}
-                                      disabled={!canEdit}
-                                      onChange={(event) => saveCell(domain.schedule, selectedProject, field, event.target.value)}
-                                      className="w-[124px] rounded-lg border border-black/[0.08] bg-[#FBFCFE] px-2 py-2 text-[10px] text-[#26344E] outline-none focus:border-[#0066FF]/45 focus:bg-white disabled:bg-[#F4F6F9]"
+                                  <div className="flex flex-col items-center justify-center">
+                                    <ScheduleDateInput
+                                      value={value}
+                                      disabled={!pageEditing}
+                                      onChange={(nextValue) => stageCell(domain.schedule, selectedProject, field, nextValue)}
                                     />
                                     {savingKey === key && <span className="mt-1 block text-[8px] font-medium uppercase tracking-[0.1em] text-[#7B8BA4]">Saving</span>}
                                   </div>
@@ -787,7 +1235,7 @@ export default function SchedulePage() {
                             );
                           })}
                         </tr>
-                      ))}
+                      ))) }
                     </tbody>
                   </table>
                 </div>
@@ -795,19 +1243,16 @@ export default function SchedulePage() {
 
               <div className="mt-5 grid gap-5 xl:grid-cols-[minmax(320px,1fr)_minmax(0,2fr)]">
                 <section className="min-w-0 rounded-2xl border border-black/[0.07] bg-white p-4 shadow-[0_18px_50px_-38px_rgba(11,18,32,0.55)]">
-                  <div className="flex flex-wrap items-center gap-2 border-b border-black/[0.06] pb-3">
-                    <div className="mr-auto">
-                      <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#0066FF]">Heatmap</p>
-                      <p className="mt-1 text-[11px] text-[#8794AA]">{domain.heatmap}</p>
-                    </div>
+                  <div className="flex flex-nowrap items-center gap-2 overflow-x-auto border-b border-black/[0.06] pb-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                    <p className="mr-auto text-[11px] font-semibold uppercase tracking-[0.16em] text-[#0066FF]">Heatmap</p>
                     {(Object.keys(RISK_STYLE) as RiskLevel[]).map((risk) => (
                       <button
                         key={risk}
                         type="button"
-                        draggable={canEdit}
+                        draggable={pageEditing}
                         onDragStart={() => setDraggedRisk(risk)}
-                        onClick={() => setDraggedRisk(risk)}
-                        className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[10px] font-semibold transition-transform ${draggedRisk === risk ? "scale-[1.03] border-[#0066FF]/35" : "border-black/[0.07]"}`}
+                        onDragEnd={() => setDraggedRisk(null)}
+                        className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1.5 text-[10px] font-semibold transition-transform ${draggedRisk === risk ? "scale-[1.03] border-[#0066FF]/35" : "border-black/[0.07]"}`}
                         style={{ backgroundColor: RISK_STYLE[risk].tint, color: RISK_STYLE[risk].color }}
                       >
                         <span className="h-2 w-2 rounded-sm" style={{ backgroundColor: RISK_STYLE[risk].color }} />
@@ -815,47 +1260,122 @@ export default function SchedulePage() {
                       </button>
                     ))}
                   </div>
-                  <div className="mt-4 grid grid-cols-4 gap-2">
-                    {(SCHEDULE_TABLES[domain.heatmap] as readonly string[])
-                      .filter((field) => field !== "Project")
-                      .map((field) => {
-                        const risk = (payload?.tables[domain.heatmap][selectedProject]?.[field] || "low") as RiskLevel;
-                        const display = field.includes(" · ") ? field.split(" · ")[1] : field;
-                        const group = field.includes(" · ") ? field.split(" · ")[0] : domain.label;
-                        const reference = REFERENCE_LINKS[display];
-                        return (
-                          <div
-                            key={field}
-                            onDragOver={allowDrop}
-                            onDrop={() => {
-                              if (draggedRisk) saveCell(domain.heatmap, selectedProject, field, draggedRisk);
-                              setDraggedRisk(null);
-                            }}
-                            onClick={() => {
-                              if (!canEdit) return;
-                              const order: RiskLevel[] = ["low", "middle", "high"];
-                              saveCell(domain.heatmap, selectedProject, field, order[(order.indexOf(risk) + 1) % order.length]);
-                            }}
-                            className={`min-h-[82px] rounded-xl border border-black/[0.07] p-3 ${canEdit ? "cursor-pointer" : ""}`}
-                            style={{ backgroundColor: RISK_STYLE[risk].tint }}
-                          >
-                            <div className="flex items-center justify-between">
-                              <span className="text-[8px] font-semibold uppercase tracking-[0.13em] text-[#8794AA]">{group}</span>
-                              <span className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: RISK_STYLE[risk].color }} />
-                            </div>
-                            {reference ? (
-                              <a href={reference} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()} className="mt-3 block text-[11px] font-semibold text-[#26344E]">{display}</a>
-                            ) : (
-                              <p className="mt-3 text-[11px] font-semibold text-[#26344E]">{display}</p>
-                            )}
-                          </div>
-                        );
-                      })}
-                  </div>
-                  {domain.heatmap === "Camera Heatmap" && (
-                    <div className="mt-4 flex flex-wrap gap-2 border-t border-black/[0.06] pt-3 text-[9px] text-[#8794AA]">
+                  {domain.heatmap === "SW Heatmap" && pageEditing && (
+                    <div className="mt-3 flex items-center gap-2 rounded-xl border border-black/[0.06] bg-[#F7F9FC] p-2">
+                      <input
+                        type="text"
+                        value={newHeatmapItem}
+                        onChange={(event) => setNewHeatmapItem(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key !== "Enter") return;
+                          event.preventDefault();
+                          const label = newHeatmapItem.trim();
+                          if (!label) return;
+                          const custom = [...swHeatmapConfig.custom, { id: `custom-${Date.now()}`, label, risk: "low" as const }];
+                          stageCell("SW Heatmap", selectedProject, "Options Config", JSON.stringify({ ...swHeatmapConfig, custom }));
+                          setNewHeatmapItem("");
+                        }}
+                        placeholder="New heatmap option"
+                        className="h-8 min-w-0 flex-1 rounded-lg border border-black/[0.08] bg-white px-2.5 text-[10px] text-[#26344E] outline-none focus:border-[#0066FF]/40"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const label = newHeatmapItem.trim();
+                          if (!label) return;
+                          const custom = [...swHeatmapConfig.custom, { id: `custom-${Date.now()}`, label, risk: "low" as const }];
+                          stageCell("SW Heatmap", selectedProject, "Options Config", JSON.stringify({ ...swHeatmapConfig, custom }));
+                          setNewHeatmapItem("");
+                        }}
+                        className="flex h-8 items-center gap-1 rounded-lg bg-[#0B1220] px-2.5 text-[10px] font-semibold text-white active:scale-[0.97]"
+                      >
+                        <Plus size={12} weight="bold" aria-hidden="true" /> Add
+                      </button>
+                    </div>
+                  )}
+                  {domain.heatmap === "Camera Heatmap" ? (
+                    <div className="mt-4 grid grid-cols-4 gap-2">
                       {Object.entries(CAMERA_HEATMAP_GROUPS).map(([group, fields]) => (
-                        <span key={group} className="rounded-full bg-[#F3F6FA] px-2.5 py-1">{group} · {fields.length} signals</span>
+                        <div key={group} className="min-w-0 space-y-2">
+                          <p className="px-1 text-center text-[10px] font-semibold uppercase tracking-[0.14em] text-[#53627A]">{group}</p>
+                          {fields.map((display) => {
+                            const field = `${group} · ${display}`;
+                            const risk = (payload?.tables[domain.heatmap][selectedProject]?.[field] || "low") as RiskLevel;
+                            return (
+                              <HeatmapCell
+                                key={field}
+                                field={field}
+                                display={display}
+                                group={group}
+                                risk={risk}
+                                canEdit={pageEditing}
+                                onRiskDrop={(droppedField) => {
+                                  if (draggedRisk) stageCell(domain.heatmap, selectedProject, droppedField, draggedRisk);
+                                  setDraggedRisk(null);
+                                }}
+                              />
+                            );
+                          })}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="mt-4 grid grid-cols-4 gap-2">
+                      {(SCHEDULE_TABLES[domain.heatmap] as readonly string[])
+                        .filter((field) => field !== "Project"
+                          && !field.endsWith(" Label")
+                          && field !== "Options Config"
+                          && (domain.heatmap !== "SW Heatmap" || !swHeatmapConfig.hidden.includes(field)))
+                        .map((field) => {
+                          const risk = (payload?.tables[domain.heatmap][selectedProject]?.[field] || "low") as RiskLevel;
+                          const display = domain.heatmap === "SW Heatmap"
+                            ? payload?.tables[domain.heatmap][selectedProject]?.[`${field} Label`] || field
+                            : field;
+                          return (
+                            <HeatmapCell
+                              key={field}
+                              field={field}
+                              display={display}
+                              group={domain.label}
+                              risk={risk}
+                              canEdit={pageEditing}
+                              canRename={domain.heatmap === "SW Heatmap" && pageEditing}
+                              onRiskDrop={(droppedField) => {
+                                if (draggedRisk) stageCell(domain.heatmap, selectedProject, droppedField, draggedRisk);
+                                setDraggedRisk(null);
+                              }}
+                              onLabelSave={(label) => stageCell(domain.heatmap, selectedProject, `${field} Label`, label)}
+                              onDelete={domain.heatmap === "SW Heatmap" && pageEditing ? () => {
+                                const hidden = [...new Set([...swHeatmapConfig.hidden, field])];
+                                stageCell("SW Heatmap", selectedProject, "Options Config", JSON.stringify({ ...swHeatmapConfig, hidden }));
+                              } : undefined}
+                            />
+                          );
+                        })}
+                      {domain.heatmap === "SW Heatmap" && swHeatmapConfig.custom.map((item) => (
+                        <HeatmapCell
+                          key={item.id}
+                          field={item.id}
+                          display={item.label}
+                          group="SW"
+                          risk={item.risk}
+                          canEdit={pageEditing}
+                          canRename={pageEditing}
+                          onRiskDrop={() => {
+                            if (!draggedRisk) return;
+                            const custom = swHeatmapConfig.custom.map((option) => option.id === item.id ? { ...option, risk: draggedRisk } : option);
+                            stageCell("SW Heatmap", selectedProject, "Options Config", JSON.stringify({ ...swHeatmapConfig, custom }));
+                            setDraggedRisk(null);
+                          }}
+                          onLabelSave={(label) => {
+                            const custom = swHeatmapConfig.custom.map((option) => option.id === item.id ? { ...option, label } : option);
+                            stageCell("SW Heatmap", selectedProject, "Options Config", JSON.stringify({ ...swHeatmapConfig, custom }));
+                          }}
+                          onDelete={pageEditing ? () => {
+                            const custom = swHeatmapConfig.custom.filter((option) => option.id !== item.id);
+                            stageCell("SW Heatmap", selectedProject, "Options Config", JSON.stringify({ ...swHeatmapConfig, custom }));
+                          } : undefined}
+                        />
                       ))}
                     </div>
                   )}
@@ -864,7 +1384,6 @@ export default function SchedulePage() {
                 <section className="min-w-0 rounded-2xl border border-black/[0.07] bg-[#FBFCFE] p-4">
                   <div className="mb-4 border-b border-black/[0.06] pb-3">
                     <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#0066FF]">Executive summaries &amp; issues</p>
-                    <p className="mt-1 text-[11px] text-[#8794AA]">{domain.issues} · formatting saves with each field</p>
                   </div>
                   <div className="space-y-3">
                     {ISSUE_FIELDS[domain.issues].map((field) => (
@@ -875,8 +1394,8 @@ export default function SchedulePage() {
                         project={selectedProject}
                         value={payload?.tables[domain.issues][selectedProject]?.[field] ?? ""}
                         formatValue={payload?.tables[domain.issues][selectedProject]?.[`${field} Format`] ?? ""}
-                        canEdit={canEdit}
-                        onSave={saveCell}
+                        canEdit={pageEditing}
+                        onSave={stageCell}
                       />
                     ))}
                   </div>

@@ -88,12 +88,17 @@ export const ISSUE_FIELDS = {
 const issueTableFields = <T extends readonly string[]>(fields: T) =>
   [...fields, ...fields.map((field) => `${field} Format`)];
 
+const SW_REGION_SCHEDULE_FIELDS = ["NA", "PRC", "JP"].flatMap((region) =>
+  SW_MILESTONES.flatMap((field) => [`${field} ${region} POR`, `${field} ${region} CWV`]),
+);
+const SW_REGION_LABEL_FIELDS = ["ROW", "NA", "PRC", "JP"].map((region) => `Region ${region} Label`);
+
 export const SCHEDULE_TABLES = {
   "HW Schedule": ["Project", "Status", "Phase", ...HW_MILESTONES, "Owner", ...HW_MILESTONES.map((field) => `${field} CWV`)],
-  "SW Schedule": ["Project", ...SW_MILESTONES, ...SW_MILESTONES.map((field) => `${field} CWV`)],
-  "Camera Schedule": ["Project", ...CAMERA_MILESTONES, ...CAMERA_MILESTONES.map((field) => `${field} CWV`)],
+  "SW Schedule": ["Project", ...SW_MILESTONES, ...SW_MILESTONES.map((field) => `${field} CWV`), "Owner", ...SW_REGION_SCHEDULE_FIELDS, ...SW_REGION_LABEL_FIELDS, "Regions Config"],
+  "Camera Schedule": ["Project", ...CAMERA_MILESTONES, ...CAMERA_MILESTONES.map((field) => `${field} CWV`), "Owner"],
   "HW Heatmap": ["Project", ...HW_HEATMAP_FIELDS],
-  "SW Heatmap": ["Project", ...SW_HEATMAP_FIELDS],
+  "SW Heatmap": ["Project", ...SW_HEATMAP_FIELDS, ...SW_HEATMAP_FIELDS.map((field) => `${field} Label`), "Options Config"],
   "Camera Heatmap": ["Project", ...CAMERA_HEATMAP_FIELDS],
   "HW Issues": ["Project", ...issueTableFields(ISSUE_FIELDS["HW Issues"])],
   "SW Issues": ["Project", ...issueTableFields(ISSUE_FIELDS["SW Issues"])],
@@ -112,6 +117,7 @@ export interface ScheduleDashboardData {
   projectMeta: Record<string, { designTeam: string; productFamily: string }>;
   tables: ScheduleTablesData;
   canEdit: boolean;
+  canEditScopes?: { hw: boolean; sw: boolean; camera: boolean };
   email: string | null;
   syncWarning?: string;
 }

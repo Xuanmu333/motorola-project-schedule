@@ -10,6 +10,9 @@ export interface AccessPage {
 export const ACCESS_PAGES: AccessPage[] = [
   { id: "roadmap", label: "Roadmap", path: "/roadmap", group: "Database" },
   { id: "schedule", label: "Schedule", path: "/schedule", group: "Database" },
+  { id: "schedule-hw", label: "Schedule · HW Status", path: "/schedule?status=hw", group: "Database" },
+  { id: "schedule-sw", label: "Schedule · SW Status", path: "/schedule?status=sw", group: "Database" },
+  { id: "schedule-camera", label: "Schedule · Camera Status", path: "/schedule?status=camera", group: "Database" },
   { id: "resource", label: "Resource", path: "/resource", group: "Database" },
   { id: "prototype", label: "Prototype", path: "/prototype", group: "Database" },
   { id: "development", label: "Development", path: "/development", group: "Database" },
@@ -32,7 +35,7 @@ export const ACCESS_PAGES: AccessPage[] = [
 
 export function pageIdFromPath(pathname: string): string | null {
   return ACCESS_PAGES.find(
-    (page) => pathname === page.path || pathname.startsWith(`${page.path}/`),
+    (page) => !page.path.includes("?") && (pathname === page.path || pathname.startsWith(`${page.path}/`)),
   )?.id ?? null;
 }
 
