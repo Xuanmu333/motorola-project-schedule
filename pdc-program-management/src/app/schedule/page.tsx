@@ -526,7 +526,7 @@ function HeatmapCell({
         event.preventDefault();
         if (canEdit) onRiskDrop(field);
       }}
-      className={`relative flex min-h-[82px] flex-col items-center justify-center rounded-xl border border-black/[0.07] p-3 text-center ${canEdit ? "cursor-copy" : "cursor-default"}`}
+      className="relative flex min-h-[82px] cursor-default flex-col items-center justify-center rounded-xl border border-black/[0.07] p-3 text-center"
       style={{ backgroundColor: RISK_STYLE[risk].tint }}
     >
       <div className="flex w-full items-center justify-center">
@@ -1584,7 +1584,72 @@ export default function SchedulePage() {
       </motion.section>
 
       {((workspace === "overview" && canEdit) || (domain && selectedProject && domainEditAllowed)) && (
-        <div className={`fixed bottom-6 z-40 flex items-center gap-2 ${workspace === "overview" ? "right-24" : "right-6"}`}>
+        <div className="fixed bottom-6 right-6 z-40 flex items-end gap-2">
+          {workspace === "overview" && overviewEditing && (
+            <div className="relative">
+              <AnimatePresence>
+                {projectDockOpen && (
+                  <motion.div
+                    initial={{ opacity: 0, scale: 0.88, y: 18, filter: "blur(8px)" }}
+                    animate={{ opacity: 1, scale: 1, y: 0, filter: "blur(0px)" }}
+                    exit={{ opacity: 0, scale: 0.9, y: 14, filter: "blur(6px)" }}
+                    transition={{ type: "spring", stiffness: 360, damping: 30 }}
+                    style={{ transformOrigin: "bottom right" }}
+                    className="absolute bottom-[60px] right-0 w-[300px] overflow-hidden rounded-[24px] border border-white/70 bg-white/80 p-3 shadow-[0_24px_70px_-22px_rgba(11,18,32,0.45)] backdrop-blur-2xl"
+                  >
+                    <div className="flex items-center justify-between px-2 pb-2 pt-1">
+                      <div>
+                        <p className="text-[12px] font-semibold text-[#172033]">Active projects</p>
+                        <p className="mt-0.5 text-[10px] text-[#7A879C]">Drag into Project Stage</p>
+                      </div>
+                      <span className="rounded-full bg-[#EEF4FF] px-2 py-1 text-[10px] font-semibold text-[#0066FF]">
+                        {availableProjects.length}
+                      </span>
+                    </div>
+                    <div className="max-h-[min(52vh,430px)] space-y-2 overflow-y-auto p-1">
+                      {availableProjects.length === 0 ? (
+                        <div className="rounded-2xl bg-black/[0.035] px-4 py-5 text-center text-[11px] leading-5 text-[#7A879C]">
+                          All active projects are assigned.
+                        </div>
+                      ) : (
+                        availableProjects.map((project, index) => (
+                          <motion.div
+                            key={project}
+                            initial={{ opacity: 0, y: 10, scale: 0.96 }}
+                            animate={{ opacity: 1, y: 0, scale: 1 }}
+                            transition={{ type: "spring", stiffness: 420, damping: 32, delay: Math.min(index * 0.025, 0.2) }}
+                          >
+                            <ProjectPill project={project} canEdit onStart={setDraggedProject} onOpen={openProject} />
+                          </motion.div>
+                        ))
+                      )}
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+              <motion.button
+                type="button"
+                aria-label={projectDockOpen ? "Close active projects" : "Open active projects"}
+                aria-expanded={projectDockOpen}
+                onClick={() => setProjectDockOpen((open) => !open)}
+                whileTap={{ scale: 0.92 }}
+                className="relative grid h-12 w-12 place-items-center rounded-full border border-white/80 bg-[#111827]/95 text-white shadow-[0_14px_34px_-12px_rgba(11,18,32,0.55)] backdrop-blur-xl"
+              >
+                {!projectDockOpen && availableProjects.length > 0 && (
+                  <span className="absolute -right-0.5 -top-0.5 min-w-5 rounded-full border-2 border-[#F7F9FC] bg-[#0066FF] px-1 text-center text-[9px] font-semibold leading-4 text-white">
+                    {availableProjects.length}
+                  </span>
+                )}
+                <motion.span
+                  animate={{ rotate: projectDockOpen ? 45 : 0 }}
+                  transition={{ type: "spring", stiffness: 420, damping: 28 }}
+                  className="block text-[27px] font-light leading-none"
+                >
+                  +
+                </motion.span>
+              </motion.button>
+            </div>
+          )}
           {domain && selectedProject && pageEditing && Object.keys(pendingEdits).length > 0 && (
             <span className="flex h-9 items-center rounded-full bg-[#FFF3D8] px-3 text-[11px] font-semibold text-[#9A6418] shadow-[0_10px_26px_-12px_rgba(154,100,24,0.4)]">
               {Object.keys(pendingEdits).length} unsaved
@@ -1611,69 +1676,6 @@ export default function SchedulePage() {
         </div>
       )}
 
-      {workspace === "overview" && <div className="fixed bottom-6 right-6 z-40 flex flex-col items-end gap-3">
-        <AnimatePresence>
-          {projectDockOpen && (
-            <motion.div
-              initial={{ opacity: 0, scale: 0.88, y: 18, filter: "blur(8px)" }}
-              animate={{ opacity: 1, scale: 1, y: 0, filter: "blur(0px)" }}
-              exit={{ opacity: 0, scale: 0.9, y: 14, filter: "blur(6px)" }}
-              transition={{ type: "spring", stiffness: 360, damping: 30 }}
-              style={{ transformOrigin: "bottom right" }}
-              className="w-[300px] overflow-hidden rounded-[24px] border border-white/70 bg-white/75 p-3 shadow-[0_24px_70px_-22px_rgba(11,18,32,0.45)] backdrop-blur-2xl"
-            >
-              <div className="flex items-center justify-between px-2 pb-2 pt-1">
-                <div>
-                  <p className="text-[12px] font-semibold text-[#172033]">Active projects</p>
-                  <p className="mt-0.5 text-[10px] text-[#7A879C]">Drag into Project Stage</p>
-                </div>
-                <span className="rounded-full bg-[#EEF4FF] px-2 py-1 text-[10px] font-semibold text-[#0066FF]">
-                  {availableProjects.length}
-                </span>
-              </div>
-              <div className="max-h-[min(52vh,430px)] space-y-2 overflow-y-auto p-1">
-                {availableProjects.length === 0 ? (
-                  <div className="rounded-2xl bg-black/[0.035] px-4 py-5 text-center text-[11px] leading-5 text-[#7A879C]">
-                    All active projects are assigned.
-                  </div>
-                ) : (
-                  availableProjects.map((project, index) => (
-                    <motion.div
-                      key={project}
-                      initial={{ opacity: 0, y: 10, scale: 0.96 }}
-                      animate={{ opacity: 1, y: 0, scale: 1 }}
-                      transition={{ type: "spring", stiffness: 420, damping: 32, delay: Math.min(index * 0.025, 0.2) }}
-                    >
-                      <ProjectPill project={project} canEdit={overviewEditing} onStart={setDraggedProject} onOpen={openProject} />
-                    </motion.div>
-                  ))
-                )}
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-        <motion.button
-          type="button"
-          aria-label={projectDockOpen ? "Close active projects" : "Open active projects"}
-          aria-expanded={projectDockOpen}
-          onClick={() => setProjectDockOpen((open) => !open)}
-          whileTap={{ scale: 0.92 }}
-          className="relative grid h-14 w-14 place-items-center rounded-full border border-white/80 bg-[#111827]/95 text-white shadow-[0_15px_38px_-12px_rgba(11,18,32,0.65)] backdrop-blur-xl"
-        >
-          {!projectDockOpen && availableProjects.length > 0 && (
-            <span className="absolute -right-0.5 -top-0.5 min-w-5 rounded-full border-2 border-[#F7F9FC] bg-[#0066FF] px-1 text-center text-[9px] font-semibold leading-4 text-white">
-              {availableProjects.length}
-            </span>
-          )}
-          <motion.span
-            animate={{ rotate: projectDockOpen ? 45 : 0 }}
-            transition={{ type: "spring", stiffness: 420, damping: 28 }}
-            className="block text-[30px] font-light leading-none"
-          >
-            +
-          </motion.span>
-        </motion.button>
-      </div>}
     </div>
   );
 }

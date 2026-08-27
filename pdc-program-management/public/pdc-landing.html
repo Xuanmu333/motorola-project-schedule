@@ -1017,8 +1017,8 @@
         .catch(function () {});
     }
     function addAiAssistant() {
-      var ai = document.createElement('button');
-      ai.type = 'button';
+      var ai = document.createElement('a');
+      ai.href = '/ai-assistant';
       ai.className = 'lnd-nav-btn';
       ai.textContent = 'AI Assistant';
       bindAuxHover(ai);
@@ -1037,5 +1037,6 @@
     requestAnimationFrame(restorePill);
   })();
 </script>
+<script src="/goji-widget.js" defer></script>
 </body>
 </html>

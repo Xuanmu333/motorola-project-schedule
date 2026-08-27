@@ -125,6 +125,7 @@ function FilterSelect({
 /** 路由 → 左上角页面标题 */const PAGE_TITLES: Record<string, string> = {
   "/roadmap": "Product Portfolio Roadmap",
   "/schedule": "Schedule Status Overview",
+  "/ai-assistant": "PDC Assistant",
   "/resource": "Resource",
   "/prototype": "Prototype",
   "/development": "Development",
@@ -181,7 +182,9 @@ export default function TopNav() {
   const visibleGroups = NAV_GROUPS;
   const activeTopLevel = pathname.startsWith("/admin")
     ? "admin"
-    : activeGroup ?? "home";
+    : pathname.startsWith("/ai-assistant")
+      ? "ai"
+      : activeGroup ?? "home";
   const pillTarget = hovered ?? activeTopLevel;
   const canSeeAdmin = viewer.role === "admin" || viewer.role === "super_admin";
 
@@ -385,15 +388,15 @@ export default function TopNav() {
                 </div>
               );
             })}
-            <span
-              aria-disabled="true"
+            <Link
+              href="/ai-assistant"
               onMouseEnter={() => setHovered("ai")}
               onMouseLeave={() => setHovered(null)}
-              className={`relative cursor-default rounded-full px-4 py-2.5 text-[14px] font-medium transition-colors duration-150 ${pillTarget === "ai" ? "text-white" : "text-[#0B1220]"}`}
+              className={`relative rounded-full px-4 py-2.5 text-[14px] font-medium transition-colors duration-150 ${pillTarget === "ai" ? "text-white" : "text-[#0B1220]"}`}
             >
               {pillTarget === "ai" && <motion.span layoutId="topnav-active-pill" className="absolute inset-0 rounded-full bg-[#0B1220]" transition={{ type: "spring", stiffness: 550, damping: 42 }} />}
               <span className="relative z-10">AI Assistant</span>
-            </span>
+            </Link>
             {canSeeAdmin && <Link
               href="/admin"
               onMouseEnter={() => setHovered("admin")}
@@ -515,7 +518,7 @@ export default function TopNav() {
                   </div>
                 );
               })}
-              <span aria-disabled="true" className="mt-6 flex w-full cursor-default items-center rounded-xl bg-[#F2F5FA] px-3 py-2.5 text-left text-[14px] font-medium text-[#0B1220]">AI Assistant</span>
+              <Link href="/ai-assistant" onClick={() => setMobileOpen(false)} className="mt-6 flex w-full items-center rounded-xl bg-[#F2F5FA] px-3 py-2.5 text-left text-[14px] font-medium text-[#0B1220]">AI Assistant</Link>
               {canSeeAdmin && <Link href="/admin" onClick={() => setMobileOpen(false)} className="relative mt-3 flex items-center rounded-xl bg-[#0B1220] px-3 py-2.5 text-[14px] font-medium text-white">
                 Admin
                 {pendingCount > 0 && <span className="ml-auto grid h-[19px] min-w-[19px] place-items-center rounded-full bg-[#E5484D] px-1 text-[10px] font-bold text-white">{pendingCount > 99 ? "99+" : pendingCount}</span>}
