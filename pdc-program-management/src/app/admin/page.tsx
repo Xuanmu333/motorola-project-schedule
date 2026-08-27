@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { CheckCircle, Clock, ShieldCheck, UserGear, XCircle } from "@phosphor-icons/react";
+import { ShieldCheck, UserGear } from "@phosphor-icons/react";
 import { ACCESS_PAGES } from "@/lib/access-pages";
 
 type Status = "Pending" | "Approved" | "Denied";
@@ -64,11 +64,6 @@ export default function AdminPage() {
     );
   }, [query, requests, status]);
 
-  const counts = useMemo(() => ({
-    Pending: requests.filter((item) => item.status === "Pending").length,
-    Approved: requests.filter((item) => item.status === "Approved").length,
-    Denied: requests.filter((item) => item.status === "Denied").length,
-  }), [requests]);
   const administrators = useMemo(() => [...new Set(
     requests.filter((item) => item.role === "admin" && item.status === "Approved").map((item) => item.email),
   )], [requests]);
@@ -142,20 +137,7 @@ export default function AdminPage() {
         </div>
       </div>
 
-      <section className="mt-7 grid gap-3 sm:grid-cols-3">
-        {([
-          ["Pending", counts.Pending, Clock, "#F5A524", "#FFF9EC"],
-          ["Approved", counts.Approved, CheckCircle, "#19A86B", "#F0FBF6"],
-          ["Denied", counts.Denied, XCircle, "#E5484D", "#FFF4F4"],
-        ] as const).map(([label, count, Icon, color, background]) => (
-          <button key={label} onClick={() => setStatus(label)} className={`flex items-center justify-between rounded-[20px] border p-5 text-left transition-shadow hover:shadow-md ${status === label ? "border-[#0066FF]/30 shadow-sm" : "border-black/[0.06]"}`} style={{ background }}>
-            <div><p className="text-[12px] font-medium text-[#6E7C94]">{label}</p><p className="mt-1 text-[28px] font-semibold tracking-[-0.03em] text-[#0B1220]">{count}</p></div>
-            <Icon size={25} weight="fill" style={{ color }} />
-          </button>
-        ))}
-      </section>
-
-      <section className="mt-5 overflow-hidden rounded-[24px] border border-black/[0.06] bg-white shadow-[0_22px_70px_-50px_rgba(11,18,32,0.35)]">
+      <section className="mt-7 overflow-hidden rounded-[24px] border border-black/[0.06] bg-white shadow-[0_22px_70px_-50px_rgba(11,18,32,0.35)]">
         <div className="flex flex-col gap-3 border-b border-black/[0.06] p-5 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex rounded-xl bg-[#F2F5FA] p-1">
             {(["Pending", "Approved", "Denied", "All"] as const).map((item) => (

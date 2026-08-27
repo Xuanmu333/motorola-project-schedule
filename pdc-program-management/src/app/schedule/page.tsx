@@ -11,6 +11,7 @@ import {
   Check,
   CheckCircle,
   LinkSimple,
+  MagnifyingGlass,
   PencilSimple,
   Plus,
   Trash,
@@ -244,18 +245,22 @@ function StageProjectCard({
   owner,
   status,
   canEdit,
+  showComplete,
   onStart,
   onOpen,
   onStatusDrop,
+  onComplete,
 }: {
   project: string;
   productFamily?: string;
   owner?: string;
   status: ProjectStatusValue;
   canEdit: boolean;
+  showComplete?: boolean;
   onStart: (project: string) => void;
   onOpen: (project: string) => void;
   onStatusDrop: (project: string, status: ProjectStatusValue) => void;
+  onComplete?: (project: string) => void;
 }) {
   const statusStyle = PROJECT_STATUS_STYLE[status] ?? PROJECT_STATUS_STYLE[""];
   return (
@@ -297,6 +302,20 @@ function StageProjectCard({
       <p className="mt-1.5 truncate text-[9.5px] text-[#8792A5]">
         Owner&nbsp;&nbsp; <span className="font-medium text-[#4B5870]">{owner || "Not assigned"}</span>
       </p>
+      {showComplete && onComplete && (
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            onComplete(project);
+          }}
+          onPointerDown={(event) => event.stopPropagation()}
+          className="mt-2.5 flex h-7 w-full items-center justify-center gap-1.5 rounded-lg border border-[#1FA76A]/20 bg-[#E5F7EE] text-[10px] font-semibold text-[#167A50] transition-colors hover:bg-[#D8F2E6] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1FA76A]/25"
+        >
+          <Check size={12} weight="bold" aria-hidden="true" />
+          Complete
+        </button>
+      )}
     </div>
   );
 }
@@ -853,6 +872,7 @@ export default function SchedulePage() {
   const [, setMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [projectDockOpen, setProjectDockOpen] = useState(false);
+  const [projectDockQuery, setProjectDockQuery] = useState("");
   const [projectQuery, setProjectQuery] = useState("");
   const [projectPickerOpen, setProjectPickerOpen] = useState(false);
   const [overviewEditing, setOverviewEditing] = useState(false);
@@ -923,15 +943,10 @@ export default function SchedulePage() {
     return groups;
   }, [payload, roadmapProjects]);
 
-  const availableProjects = useMemo(() => {
-    return roadmapProjects.filter((project) => {
-      const schedule = payload?.tables["HW Schedule"][project];
-      const storedPhase = schedule?.Phase === "Ship" ? "OK2Ship" : schedule?.Phase ?? "";
-      const assignedPhase = (PROJECT_PHASES as readonly string[]).includes(storedPhase);
-      const retired = isAtLeastNinetyDaysAfterOk2Ship(schedule?.OK2Ship ?? "");
-      return !retired && !assignedPhase;
-    });
-  }, [payload, roadmapProjects]);
+  const dockProjects = useMemo(
+    () => roadmapProjects.filter((project) => fuzzyProjectMatch(project, projectDockQuery)),
+    [projectDockQuery, roadmapProjects],
+  );
 
   const assignedProjects = useMemo(
     () => PROJECT_PHASES.flatMap((phase) => phaseGroups[phase]),
@@ -1060,6 +1075,7 @@ export default function SchedulePage() {
     setProjectPickerOpen(false);
     setWorkspace("schedules");
     setProjectDockOpen(false);
+    setProjectDockQuery("");
   }
 
   if (loading) {
@@ -1272,12 +1288,14 @@ export default function SchedulePage() {
                               owner={payload?.tables["HW Schedule"][project]?.Owner}
                               status={(payload?.tables["HW Schedule"][project]?.Status ?? "") as ProjectStatusValue}
                               canEdit={overviewEditing}
+                              showComplete={phase === "OK2Ship" && overviewEditing}
                               onStart={setDraggedProject}
                               onOpen={openProject}
                               onStatusDrop={(targetProject, status) => {
                                 saveCell("HW Schedule", targetProject, "Status", status);
                                 setDraggedStatus(null);
                               }}
+                              onComplete={(targetProject) => saveCell("HW Schedule", targetProject, "Phase", "")}
                             />
                           ))}
                         </div>
@@ -1599,20 +1617,36 @@ export default function SchedulePage() {
                   >
                     <div className="flex items-center justify-between px-2 pb-2 pt-1">
                       <div>
-                        <p className="text-[12px] font-semibold text-[#172033]">Active projects</p>
+                        <p className="text-[12px] font-semibold text-[#172033]">All projects</p>
                         <p className="mt-0.5 text-[10px] text-[#7A879C]">Drag into Project Stage</p>
                       </div>
                       <span className="rounded-full bg-[#EEF4FF] px-2 py-1 text-[10px] font-semibold text-[#0066FF]">
-                        {availableProjects.length}
+                        {roadmapProjects.length}
                       </span>
                     </div>
+                    <label className="relative mb-2 block px-1">
+                      <MagnifyingGlass
+                        size={15}
+                        weight="bold"
+                        aria-hidden="true"
+                        className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-[#8794AA]"
+                      />
+                      <input
+                        type="search"
+                        value={projectDockQuery}
+                        onChange={(event) => setProjectDockQuery(event.target.value)}
+                        placeholder="Search projects"
+                        aria-label="Search all projects"
+                        className="h-10 w-full rounded-xl border border-black/[0.07] bg-white/75 pl-9 pr-3 text-[12px] text-[#172033] outline-none transition focus:border-[#80AEFF] focus:bg-white focus:ring-4 focus:ring-[#0066FF]/10"
+                      />
+                    </label>
                     <div className="max-h-[min(52vh,430px)] space-y-2 overflow-y-auto p-1">
-                      {availableProjects.length === 0 ? (
+                      {dockProjects.length === 0 ? (
                         <div className="rounded-2xl bg-black/[0.035] px-4 py-5 text-center text-[11px] leading-5 text-[#7A879C]">
-                          All active projects are assigned.
+                          {roadmapProjects.length === 0 ? "No Roadmap projects found." : "No matching projects."}
                         </div>
                       ) : (
-                        availableProjects.map((project, index) => (
+                        dockProjects.map((project, index) => (
                           <motion.div
                             key={project}
                             initial={{ opacity: 0, y: 10, scale: 0.96 }}
@@ -1629,15 +1663,18 @@ export default function SchedulePage() {
               </AnimatePresence>
               <motion.button
                 type="button"
-                aria-label={projectDockOpen ? "Close active projects" : "Open active projects"}
+                aria-label={projectDockOpen ? "Close all projects" : "Open all projects"}
                 aria-expanded={projectDockOpen}
-                onClick={() => setProjectDockOpen((open) => !open)}
+                onClick={() => {
+                  if (projectDockOpen) setProjectDockQuery("");
+                  setProjectDockOpen((open) => !open);
+                }}
                 whileTap={{ scale: 0.92 }}
                 className="relative grid h-12 w-12 place-items-center rounded-full border border-white/80 bg-[#111827]/95 text-white shadow-[0_14px_34px_-12px_rgba(11,18,32,0.55)] backdrop-blur-xl"
               >
-                {!projectDockOpen && availableProjects.length > 0 && (
+                {!projectDockOpen && roadmapProjects.length > 0 && (
                   <span className="absolute -right-0.5 -top-0.5 min-w-5 rounded-full border-2 border-[#F7F9FC] bg-[#0066FF] px-1 text-center text-[9px] font-semibold leading-4 text-white">
-                    {availableProjects.length}
+                    {roadmapProjects.length}
                   </span>
                 )}
                 <motion.span
@@ -1663,6 +1700,7 @@ export default function SchedulePage() {
               if (workspace === "overview") {
                 setOverviewEditing((current) => !current);
                 setProjectDockOpen(false);
+                setProjectDockQuery("");
                 return;
               }
               if (pageEditing) void savePageChanges();

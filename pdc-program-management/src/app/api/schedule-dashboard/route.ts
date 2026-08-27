@@ -181,7 +181,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "无效的项目状态" }, { status: 400 });
     }
   }
-  if (field === "Phase" && !(PROJECT_PHASES as readonly string[]).includes(value)) {
+  if (field === "Phase" && value && !(PROJECT_PHASES as readonly string[]).includes(value)) {
     return NextResponse.json({ error: "无效的项目阶段" }, { status: 400 });
   }
   if (sheet.endsWith("Heatmap") && value && !field.endsWith(" Label") && field !== "Options Config") {

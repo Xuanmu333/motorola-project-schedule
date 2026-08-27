@@ -4,7 +4,7 @@ export interface AccessPage {
   id: string;
   label: string;
   path: string;
-  group: "Database" | "Function" | "Toolbox";
+  group: "Database" | "Function" | "Toolbox" | "AI";
 }
 
 export const ACCESS_PAGES: AccessPage[] = [
@@ -31,6 +31,7 @@ export const ACCESS_PAGES: AccessPage[] = [
   { id: "toolbox-guidance", label: "Guidance", path: "/toolbox/guidance", group: "Toolbox" },
   { id: "toolbox-big-rule", label: "Big Rule", path: "/toolbox/big-rule", group: "Toolbox" },
   { id: "toolbox-others", label: "Others", path: "/toolbox/others", group: "Toolbox" },
+  { id: "ai-assistant", label: "AI Assistant", path: "/ai-assistant", group: "AI" },
 ];
 
 export function pageIdFromPath(pathname: string): string | null {

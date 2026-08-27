@@ -64,7 +64,7 @@ function normalizeMessages(value: unknown): ChatMessage[] {
 }
 
 export async function GET() {
-  const access = await requireViewer("*");
+  const access = await requireViewer("ai-assistant");
   if (!access.ok) return access.response;
 
   try {
@@ -76,7 +76,7 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
-  const access = await requireViewer("*");
+  const access = await requireViewer("ai-assistant");
   if (!access.ok) return access.response;
 
   let payload: { messages?: unknown };
