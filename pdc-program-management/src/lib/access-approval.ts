@@ -246,6 +246,41 @@ export async function appendAccessRequests(inputs: Array<{
   invalidateAccessCache();
 }
 
+export async function grantAccessDirectly(input: {
+  email: string;
+  page: string;
+  permission: AccessPermission;
+  reviewer: string;
+}): Promise<void> {
+  await ensureHeaders();
+  const now = new Date().toISOString();
+  const normalizedEmail = input.email.trim().toLowerCase();
+  const displayName = normalizedEmail.split("@")[0] || "Organization member";
+  await getSheets().spreadsheets.values.append({
+    spreadsheetId: requireSpreadsheetId(),
+    range: `${REQUESTS_SHEET}!A:L`,
+    valueInputOption: "RAW",
+    insertDataOption: "INSERT_ROWS",
+    requestBody: {
+      values: [[
+        now,
+        displayName,
+        normalizedEmail,
+        "",
+        "Direct access granted by administrator",
+        "Approved",
+        input.page,
+        input.permission,
+        "user",
+        input.reviewer,
+        now,
+        crypto.randomUUID(),
+      ]],
+    },
+  });
+  invalidateAccessCache();
+}
+
 export function accessiblePageIds(profile: AccessProfile): string[] {
   if (profile.permissions["*"]) return ACCESS_PAGES.map((page) => page.id);
   return ACCESS_PAGES.filter((page) => profile.permissions[page.id]).map((page) => page.id);

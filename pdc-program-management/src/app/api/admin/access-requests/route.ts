@@ -1,9 +1,12 @@
 import { NextResponse } from "next/server";
-import { listAccessRequests, reviewAccessRequest, updateAccessRequestScope } from "@/lib/access-approval";
+import { grantAccessDirectly, listAccessRequests, reviewAccessRequest, updateAccessRequestScope } from "@/lib/access-approval";
 import { requireAdministrator } from "@/lib/auth-guard";
 import { isAccessPageId, type AccessPermission } from "@/lib/access-pages";
 
 export const dynamic = "force-dynamic";
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const ALLOWED_EMAIL_DOMAINS = new Set(["motorola.com", "lenovo.com"]);
 
 export async function GET() {
   const guard = await requireAdministrator();
@@ -18,6 +21,35 @@ export async function GET() {
       role: guard.session.role,
       warning: "无法读取审批数据",
     });
+  }
+}
+
+export async function POST(request: Request) {
+  const guard = await requireAdministrator();
+  if (!guard.ok) return guard.response;
+  let body: { email?: string; page?: string; permission?: string };
+  try { body = await request.json(); } catch {
+    return NextResponse.json({ error: "请求体无效" }, { status: 400 });
+  }
+  const email = body.email?.trim().toLowerCase() ?? "";
+  const domain = email.split("@").pop() ?? "";
+  if (!EMAIL_RE.test(email) || !ALLOWED_EMAIL_DOMAINS.has(domain)) {
+    return NextResponse.json({ error: "请输入 @motorola.com 或 @lenovo.com 组织邮箱" }, { status: 400 });
+  }
+  if (!isAccessPageId(body.page ?? "") || (body.permission !== "view" && body.permission !== "edit")) {
+    return NextResponse.json({ error: "页面或权限无效" }, { status: 400 });
+  }
+  try {
+    await grantAccessDirectly({
+      email,
+      page: body.page!,
+      permission: body.permission as AccessPermission,
+      reviewer: guard.session.email,
+    });
+    return NextResponse.json({ ok: true });
+  } catch (error) {
+    console.error("[api/admin/access-requests] POST", error);
+    return NextResponse.json({ error: "直接授权保存失败" }, { status: 502 });
   }
 }
 

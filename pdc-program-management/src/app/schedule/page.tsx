@@ -335,15 +335,6 @@ function parseScheduleDate(value: string): Date | null {
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
-function isAtLeastNinetyDaysAfterOk2Ship(value: string): boolean {
-  const ok2Ship = parseScheduleDate(value);
-  if (!ok2Ship) return false;
-  const cutoff = new Date();
-  cutoff.setHours(0, 0, 0, 0);
-  cutoff.setDate(cutoff.getDate() - 90);
-  return ok2Ship <= cutoff;
-}
-
 function scheduleGap(porValue: string, cwvValue: string): number | null {
   const por = parseScheduleDate(porValue);
   const cwv = parseScheduleDate(cwvValue);
@@ -933,7 +924,6 @@ export default function SchedulePage() {
     >;
     for (const project of roadmapProjects) {
       const schedule = payload?.tables["HW Schedule"][project];
-      if (isAtLeastNinetyDaysAfterOk2Ship(schedule?.OK2Ship ?? "")) continue;
       const raw = schedule?.Phase ?? "";
       const phase = raw === "Ship" ? "OK2Ship" : raw;
       if ((PROJECT_PHASES as readonly string[]).includes(phase)) {

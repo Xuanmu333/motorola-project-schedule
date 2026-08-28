@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ShieldCheck, UserGear } from "@phosphor-icons/react";
+import { ShieldCheck, UserGear, UserPlus } from "@phosphor-icons/react";
 import { ACCESS_PAGES } from "@/lib/access-pages";
 
 type Status = "Pending" | "Approved" | "Denied";
@@ -25,6 +25,11 @@ export default function AdminPage() {
   const [editing, setEditing] = useState<RequestRow | null>(null);
   const [editPage, setEditPage] = useState("");
   const [editPermission, setEditPermission] = useState<"view" | "edit">("view");
+  const [grantOpen, setGrantOpen] = useState(false);
+  const [grantEmail, setGrantEmail] = useState("");
+  const [grantPage, setGrantPage] = useState(ACCESS_PAGES[0]?.id ?? "roadmap");
+  const [grantPermission, setGrantPermission] = useState<"view" | "edit">("view");
+  const [grantBusy, setGrantBusy] = useState(false);
 
   const load = useCallback(async () => {
     const response = await fetch("/api/admin/access-requests", { cache: "no-store" });
@@ -48,13 +53,14 @@ export default function AdminPage() {
   }, []);
 
   useEffect(() => {
-    if (!editing) return;
+    if (!editing && !grantOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && busyRow === null) setEditing(null);
+      if (event.key === "Escape" && !grantBusy) setGrantOpen(false);
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [busyRow, editing]);
+  }, [busyRow, editing, grantBusy, grantOpen]);
 
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -106,6 +112,31 @@ export default function AdminPage() {
     finally { setBusyRow(null); }
   }
 
+  async function grantAccess(event: React.FormEvent) {
+    event.preventDefault();
+    setGrantBusy(true);
+    setError("");
+    try {
+      const response = await fetch("/api/admin/access-requests", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: grantEmail, page: grantPage, permission: grantPermission }),
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error || "Unable to grant access");
+      setGrantOpen(false);
+      setGrantEmail("");
+      setGrantPage(ACCESS_PAGES[0]?.id ?? "roadmap");
+      setGrantPermission("view");
+      setStatus("Approved");
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Unable to grant access");
+    } finally {
+      setGrantBusy(false);
+    }
+  }
+
   async function updateAdministrator(email: string, enabled: boolean) {
     setError("");
     const response = await fetch("/api/admin/roles", {
@@ -130,6 +161,14 @@ export default function AdminPage() {
           <p className="mt-2 text-[14px] text-[#7A88A0]">Review page-level access and editing permissions from one place.</p>
         </div>
         <div className="flex w-fit items-center gap-2">
+          <button
+            type="button"
+            onClick={() => { setError(""); setGrantOpen(true); }}
+            className="inline-flex items-center gap-2 rounded-full bg-[#0B1220] px-4 py-2 text-[12px] font-medium text-white shadow-sm transition-transform active:scale-[0.97]"
+          >
+            <UserPlus size={16} weight="bold" />
+            Add access
+          </button>
           <span className="inline-flex items-center gap-2 rounded-full border border-black/[0.06] bg-white px-3.5 py-2 text-[12px] font-medium text-[#40506B] shadow-sm">
             <ShieldCheck size={17} weight="fill" className="text-[#0066FF]" />
             {role === "super_admin" ? "Super administrator" : "Administrator"}
@@ -185,6 +224,49 @@ export default function AdminPage() {
             {administrators.map((email) => <div key={email} className="flex items-center gap-2 rounded-full bg-[#F2F5FA] py-1.5 pl-3 pr-1.5 text-[12px] text-[#40506B]"><span>{email}</span><button type="button" onClick={() => updateAdministrator(email, false)} className="rounded-full bg-white px-2 py-1 text-[10px] font-semibold text-[#A33A3F] shadow-sm">Remove</button></div>)}
           </div>}
         </section>
+      )}
+
+      {grantOpen && (
+        <div className="fixed inset-0 z-[70] grid place-items-center px-5" role="presentation">
+          <button type="button" aria-label="Close direct access form" onClick={() => !grantBusy && setGrantOpen(false)} className="absolute inset-0 bg-[#0B1220]/35" />
+          <form onSubmit={grantAccess} role="dialog" aria-modal="true" aria-labelledby="direct-access-title" className="relative w-full max-w-[460px] rounded-[22px] border border-white/60 bg-white p-6 shadow-[0_30px_90px_-28px_rgba(11,18,32,0.45)]">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[#0066FF]">Organization access</p>
+                <h2 id="direct-access-title" className="mt-1.5 text-[21px] font-semibold tracking-[-0.02em] text-[#0B1220]">Add member access</h2>
+                <p className="mt-1 text-[12px] leading-5 text-[#8290A6]">Grant access directly without waiting for a request.</p>
+              </div>
+              <button type="button" aria-label="Close" disabled={grantBusy} onClick={() => setGrantOpen(false)} className="grid h-8 w-8 place-items-center rounded-full bg-[#F2F5FA] text-[19px] leading-none text-[#697890] transition-colors hover:bg-[#E8EDF5] disabled:opacity-50">&times;</button>
+            </div>
+
+            <label className="mt-5 block text-[12px] font-medium text-[#53617A]">Organization email
+              <input required type="email" value={grantEmail} onChange={(event) => setGrantEmail(event.target.value)} placeholder="member@motorola.com" className="mt-2 h-11 w-full rounded-xl border border-black/[0.09] bg-white px-3 text-[13px] text-[#172238] outline-none placeholder:text-[#A4ADBD] focus:border-[#0066FF]/45 focus:ring-4 focus:ring-[#0066FF]/[0.08]" />
+            </label>
+
+            <label className="mt-4 block text-[12px] font-medium text-[#53617A]">Page
+              <select value={grantPage} onChange={(event) => setGrantPage(event.target.value)} className="mt-2 h-11 w-full rounded-xl border border-black/[0.09] bg-white px-3 text-[13px] text-[#172238] outline-none focus:border-[#0066FF]/45 focus:ring-4 focus:ring-[#0066FF]/[0.08]">
+                <option value="*">All pages</option>
+                {ACCESS_PAGES.map((page) => <option key={page.id} value={page.id}>{page.group} · {page.label}</option>)}
+              </select>
+            </label>
+
+            <fieldset className="mt-4">
+              <legend className="text-[12px] font-medium text-[#53617A]">Access level</legend>
+              <div className="mt-2 grid grid-cols-2 gap-2 rounded-xl bg-[#F2F5FA] p-1">
+                {(["view", "edit"] as const).map((permission) => (
+                  <button key={permission} type="button" onClick={() => setGrantPermission(permission)} className={`rounded-lg px-3 py-2.5 text-[12px] font-medium transition-[background-color,color,box-shadow,transform] active:scale-[0.98] ${grantPermission === permission ? "bg-white text-[#0B1220] shadow-sm" : "text-[#7A88A0] hover:text-[#40506B]"}`}>{permission === "view" ? "View" : "Edit"}</button>
+                ))}
+              </div>
+            </fieldset>
+
+            {error && <p role="alert" className="mt-4 rounded-xl border border-[#E5484D]/20 bg-[#FFF4F4] px-3.5 py-2.5 text-[12px] text-[#B4232A]">{error}</p>}
+
+            <div className="mt-6 flex justify-end gap-2">
+              <button type="button" disabled={grantBusy} onClick={() => setGrantOpen(false)} className="rounded-xl border border-black/[0.08] px-4 py-2.5 text-[12px] font-medium text-[#53617A] disabled:opacity-50">Cancel</button>
+              <button type="submit" disabled={grantBusy} className="rounded-xl bg-[#0B1220] px-4 py-2.5 text-[12px] font-medium text-white disabled:opacity-50">{grantBusy ? "Adding…" : "Add access"}</button>
+            </div>
+          </form>
+        </div>
       )}
 
       {editing && (
