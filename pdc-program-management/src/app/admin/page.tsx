@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ShieldCheck, UserGear, UserPlus } from "@phosphor-icons/react";
+import { Eye, EyeSlash, ShieldCheck, UserGear, UserPlus } from "@phosphor-icons/react";
 import { ACCESS_PAGES } from "@/lib/access-pages";
 
 type Status = "Pending" | "Approved" | "Denied";
@@ -10,6 +10,11 @@ interface RequestRow {
   row: number; timestamp: string; name: string; email: string; department: string;
   reason: string; status: Status; page: string; permission: "view" | "edit";
   role: Role; reviewer: string; reviewedAt: string;
+}
+interface PageSetting {
+  id: string;
+  label: string;
+  visible: boolean;
 }
 
 const pageLabels = new Map(ACCESS_PAGES.map((page) => [page.id, page.label]));
@@ -30,6 +35,8 @@ export default function AdminPage() {
   const [grantPage, setGrantPage] = useState(ACCESS_PAGES[0]?.id ?? "roadmap");
   const [grantPermission, setGrantPermission] = useState<"view" | "edit">("view");
   const [grantBusy, setGrantBusy] = useState(false);
+  const [pageSettings, setPageSettings] = useState<PageSetting[]>([]);
+  const [busyPage, setBusyPage] = useState("");
 
   const load = useCallback(async () => {
     const response = await fetch("/api/admin/access-requests", { cache: "no-store" });
@@ -50,6 +57,13 @@ export default function AdminPage() {
         setError(payload.warning || "");
       })
       .catch((e) => setError(e.message));
+    fetch("/api/admin/access-pages", { cache: "no-store" })
+      .then(async (response) => ({ response, payload: await response.json() }))
+      .then(({ response, payload }) => {
+        if (!response.ok) throw new Error(payload.error || "Unable to load page settings");
+        setPageSettings(payload.pages);
+      })
+      .catch((e) => setError(e instanceof Error ? e.message : "Unable to load page settings"));
   }, []);
 
   useEffect(() => {
@@ -152,6 +166,25 @@ export default function AdminPage() {
     await updateAdministrator(adminEmail, true);
   }
 
+  async function setPageVisibility(page: PageSetting, visible: boolean) {
+    setBusyPage(page.id);
+    setError("");
+    try {
+      const response = await fetch("/api/admin/access-pages", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ page: page.id, visible }),
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error || "Unable to save page setting");
+      setPageSettings((current) => current.map((item) => item.id === page.id ? { ...item, visible } : item));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Unable to save page setting");
+    } finally {
+      setBusyPage("");
+    }
+  }
+
   return (
     <div className="mx-auto w-full max-w-[1440px] px-6 py-8 sm:px-8 lg:px-12">
       <div className="flex flex-col justify-between gap-5 sm:flex-row sm:items-end">
@@ -211,6 +244,32 @@ export default function AdminPage() {
               {visible.length === 0 && <tr><td colSpan={6} className="px-5 py-14 text-center text-[13px] text-[#96A0B2]">No matching requests</td></tr>}
             </tbody>
           </table>
+        </div>
+      </section>
+
+      <section className="mt-5 rounded-[24px] border border-black/[0.06] bg-white p-5 shadow-[0_22px_70px_-50px_rgba(11,18,32,0.24)]">
+        <div>
+          <h2 className="text-[14px] font-semibold text-[#172238]">Request access catalog</h2>
+          <p className="mt-1 text-[12px] text-[#8290A6]">Choose which permissions appear in the homepage Request Access form.</p>
+        </div>
+        <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          {pageSettings.map((page) => (
+            <div key={page.id} className="flex min-h-12 items-center justify-between gap-3 rounded-xl border border-black/[0.06] bg-[#F8FAFD] px-3.5 py-2.5">
+              <span className="min-w-0 truncate text-[12px] font-medium text-[#34425B]">{page.label}</span>
+              <button
+                type="button"
+                disabled={busyPage === page.id}
+                onClick={() => setPageVisibility(page, !page.visible)}
+                aria-label={`${page.visible ? "Hide" : "Show"} ${page.label} in Request Access`}
+                aria-pressed={page.visible}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1.5 text-[10.5px] font-semibold transition-[background-color,color,transform] active:scale-[0.97] disabled:opacity-50 ${page.visible ? "bg-[#E7F7EF] text-[#16835C]" : "bg-[#EEF1F6] text-[#748196]"}`}
+              >
+                {page.visible ? <Eye size={14} weight="bold" /> : <EyeSlash size={14} weight="bold" />}
+                {page.visible ? "Shown" : "Hidden"}
+              </button>
+            </div>
+          ))}
+          {pageSettings.length === 0 && <p className="py-4 text-[12px] text-[#96A0B2]">No page settings available</p>}
         </div>
       </section>
 

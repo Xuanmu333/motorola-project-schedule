@@ -10,12 +10,14 @@ import {
   CaretRight,
   Check,
   CheckCircle,
+  ArrowsLeftRight,
   LinkSimple,
   MagnifyingGlass,
   PencilSimple,
   Plus,
   Trash,
   Warning,
+  X,
 } from "@phosphor-icons/react";
 import {
   CAMERA_MILESTONES,
@@ -194,7 +196,7 @@ const HEALTH_ITEMS = [
   { label: "On Track", status: "on_track", stat: "onTrack", icon: CheckCircle, color: "#1FA76A", tint: "#E5F7EE" },
   { label: "Middle Risk", status: "middle_risk", stat: "middleRisk", icon: Warning, color: "#E5A12B", tint: "#FFF3D9" },
   { label: "High Risk", status: "high_risk", stat: "highRisk", icon: Warning, color: "#E54865", tint: "#FFE8EE" },
-  { label: "Not Started", status: "", stat: "notStarted", icon: CheckCircle, color: "#748196", tint: "#F0F3F6" },
+  { label: "Evaluation", status: "", stat: "notStarted", icon: CheckCircle, color: "#748196", tint: "#F0F3F6" },
 ] as const;
 
 const PROJECT_STATUS_STYLE: Record<ProjectStatusValue, { color: string; tint: string; border: string }> = {
@@ -506,7 +508,6 @@ function ScheduleDateInput({
 function HeatmapCell({
   field,
   display,
-  group,
   risk,
   canEdit,
   canRename = false,
@@ -516,7 +517,6 @@ function HeatmapCell({
 }: {
   field: string;
   display: string;
-  group: string;
   risk: RiskLevel;
   canEdit: boolean;
   canRename?: boolean;
@@ -539,10 +539,7 @@ function HeatmapCell({
       className="relative flex min-h-[82px] cursor-default flex-col items-center justify-center rounded-xl border border-black/[0.07] p-3 text-center"
       style={{ backgroundColor: RISK_STYLE[risk].tint }}
     >
-      <div className="flex w-full items-center justify-center">
-        <span className="text-[8px] font-semibold uppercase tracking-[0.13em] text-[#8794AA]">{group}</span>
-        <span className="absolute right-3 top-3 h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: RISK_STYLE[risk].color }} />
-      </div>
+      <span className="absolute right-3 top-3 h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: RISK_STYLE[risk].color }} />
       {onDelete && (
         <button
           type="button"
@@ -563,12 +560,12 @@ function HeatmapCell({
             const nextLabel = event.currentTarget.value.trim();
             if (nextLabel && nextLabel !== display) onLabelSave?.(nextLabel);
           }}
-          className="mt-2 h-8 w-full rounded-md border border-black/[0.07] bg-white/70 px-2 text-center text-[11px] font-semibold text-[#26344E] outline-none focus:border-[#0066FF]/40 focus:bg-white"
-        />
-      ) : reference ? (
-        <a href={reference} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()} className="mt-3 block text-center text-[11px] font-semibold text-[#26344E]">{display}</a>
+        className="h-8 w-full rounded-md border border-black/[0.07] bg-white/70 px-2 text-center text-[11px] font-semibold text-[#26344E] outline-none focus:border-[#0066FF]/40 focus:bg-white"
+      />
+    ) : reference ? (
+        <a href={reference} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()} className="block text-center text-[11px] font-semibold text-[#26344E]">{display}</a>
       ) : (
-        <p className="mt-3 text-center text-[11px] font-semibold text-[#26344E]">{display}</p>
+        <p className="text-center text-[11px] font-semibold text-[#26344E]">{display}</p>
       )}
     </div>
   );
@@ -852,6 +849,160 @@ function EmptyProjectWorkspace() {
   );
 }
 
+function ScheduleCompareDialog({
+  currentProject,
+  selectedProjects,
+  candidateProjects,
+  query,
+  sheet,
+  milestones,
+  records,
+  onQueryChange,
+  onToggleProject,
+  onClose,
+}: {
+  currentProject: string;
+  selectedProjects: string[];
+  candidateProjects: string[];
+  query: string;
+  sheet: "HW Schedule" | "SW Schedule" | "Camera Schedule";
+  milestones: readonly string[];
+  records: Record<string, Record<string, string>>;
+  onQueryChange: (value: string) => void;
+  onToggleProject: (project: string) => void;
+  onClose: () => void;
+}) {
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
+  const comparedProjects = [currentProject, ...selectedProjects];
+
+  return createPortal(
+    <motion.div
+      className="fixed inset-0 z-[90] flex items-center justify-center bg-[#0B1220]/20 p-5 backdrop-blur-[3px]"
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <motion.section
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="schedule-compare-title"
+        initial={{ opacity: 0, y: 24, scale: 0.965, filter: "blur(10px)" }}
+        animate={{ opacity: 1, y: 0, scale: 1, filter: "blur(0px)" }}
+        exit={{ opacity: 0, y: 18, scale: 0.975, filter: "blur(7px)" }}
+        transition={{ type: "spring", stiffness: 390, damping: 34 }}
+        className="flex h-[min(82vh,760px)] w-full max-w-[1420px] flex-col overflow-hidden rounded-[28px] border border-white/75 bg-white/90 shadow-[0_40px_110px_-38px_rgba(11,18,32,0.55)] backdrop-blur-2xl"
+      >
+        <header className="flex shrink-0 items-center justify-between border-b border-black/[0.06] px-6 py-4">
+          <div>
+            <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-[#0066FF]">{sheet}</p>
+            <h2 id="schedule-compare-title" className="mt-1 text-[21px] font-semibold tracking-[-0.025em] text-[#0B1220]">Compare schedules</h2>
+          </div>
+          <button type="button" aria-label="Close comparison" onClick={onClose} className="grid h-9 w-9 place-items-center rounded-full bg-[#EEF2F7] text-[#53617A] transition-transform active:scale-[0.9]">
+            <X size={17} weight="bold" aria-hidden="true" />
+          </button>
+        </header>
+
+        <div className="grid min-h-0 flex-1 lg:grid-cols-[280px_minmax(0,1fr)]">
+          <aside className="flex min-h-0 flex-col border-b border-black/[0.06] bg-white/55 p-4 lg:border-b-0 lg:border-r">
+            <label className="relative block">
+              <MagnifyingGlass size={15} weight="bold" aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#8794AA]" />
+              <input
+                type="search"
+                value={query}
+                onChange={(event) => onQueryChange(event.target.value)}
+                placeholder="Search projects"
+                aria-label="Search comparison projects"
+                className="h-10 w-full rounded-xl border border-black/[0.08] bg-white/85 pl-9 pr-3 text-[12px] text-[#26344E] outline-none focus:border-[#0066FF]/40 focus:ring-4 focus:ring-[#0066FF]/[0.08]"
+              />
+            </label>
+            <div className="mt-3 rounded-xl border border-[#0066FF]/15 bg-[#EEF5FF] px-3 py-2.5">
+              <p className="truncate text-[11px] font-semibold text-[#17375E]">{currentProject}</p>
+              <p className="mt-0.5 text-[9px] font-medium uppercase tracking-[0.12em] text-[#2671D9]">Current project</p>
+            </div>
+            <div className="mt-2 min-h-0 flex-1 space-y-1 overflow-y-auto pr-1">
+              {candidateProjects.map((project) => {
+                const selected = selectedProjects.includes(project);
+                return (
+                  <button
+                    key={project}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => onToggleProject(project)}
+                    className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-[11px] font-medium transition-colors ${selected ? "bg-[#0B1220] text-white" : "text-[#40506B] hover:bg-black/[0.045]"}`}
+                  >
+                    <span className={`grid h-4 w-4 shrink-0 place-items-center rounded-[5px] border ${selected ? "border-white/30 bg-white text-[#0B1220]" : "border-black/[0.13] bg-white"}`}>
+                      {selected && <Check size={10} weight="bold" aria-hidden="true" />}
+                    </span>
+                    <span className="truncate">{project}</span>
+                  </button>
+                );
+              })}
+              {candidateProjects.length === 0 && <p className="px-3 py-6 text-center text-[11px] text-[#8A97AA]">No matching projects</p>}
+            </div>
+          </aside>
+
+          <div className="min-h-0 min-w-0 overflow-auto bg-white">
+            {selectedProjects.length === 0 ? (
+              <div className="grid h-full min-h-[280px] place-items-center px-8 text-center">
+                <div>
+                  <div className="mx-auto grid h-12 w-12 place-items-center rounded-full bg-[#EEF4FF] text-[#0066FF]"><ArrowsLeftRight size={21} weight="bold" /></div>
+                  <p className="mt-4 text-[13px] font-semibold text-[#26344E]">Choose one or more projects</p>
+                  <p className="mt-1 text-[11px] text-[#8794AA]">Selected schedules will appear beside {currentProject}.</p>
+                </div>
+              </div>
+            ) : (
+              <table className="min-w-max border-separate border-spacing-0 text-center align-middle">
+                <thead className="sticky top-0 z-20">
+                  <tr>
+                    <th className="sticky left-0 z-30 w-[150px] min-w-[150px] border-b border-r border-black/[0.07] bg-[#F8FAFD] px-4 py-3 text-left text-[10px] font-semibold uppercase tracking-[0.12em] text-[#8794AA]">Project</th>
+                    <th className="sticky left-[150px] z-30 w-[64px] min-w-[64px] border-b border-r border-black/[0.07] bg-[#F8FAFD] px-2 py-3 text-[10px] font-semibold uppercase tracking-[0.12em] text-[#8794AA]">Plan</th>
+                    {milestones.map((milestone) => <th key={milestone} className="h-12 w-[118px] min-w-[118px] border-b border-r border-black/[0.06] bg-[#F8FAFD] px-2 py-3 text-[10px] font-semibold text-[#4A5A74]">{milestone}</th>)}
+                  </tr>
+                </thead>
+                <tbody>
+                  {comparedProjects.flatMap((project) => (["POR", "CWV", "Gap"] as const).map((row, rowIndex) => (
+                    <tr key={`${project}:${row}`}>
+                      {rowIndex === 0 && (
+                        <th rowSpan={3} className="sticky left-0 z-10 border-b border-r border-black/[0.07] bg-white px-4 py-3 text-left align-middle text-[11px] font-semibold text-[#26344E]">
+                          <span className="block max-w-[126px] truncate">{project}</span>
+                          {project === currentProject && <span className="mt-1 block text-[8px] font-semibold uppercase tracking-[0.1em] text-[#0066FF]">Current</span>}
+                        </th>
+                      )}
+                      <th className="sticky left-[150px] z-10 h-12 border-b border-r border-black/[0.07] bg-[#FBFCFE] px-2 py-2 text-[10px] font-semibold text-[#53617A]">{row}</th>
+                      {milestones.map((milestone) => {
+                        const por = records[project]?.[milestone] ?? "";
+                        const cwv = records[project]?.[`${milestone} CWV`] ?? "";
+                        const gap = scheduleGap(por, cwv);
+                        const value = row === "POR" ? por : row === "CWV" ? cwv : gap;
+                        return (
+                          <td key={`${project}:${row}:${milestone}`} className="h-12 border-b border-r border-black/[0.06] bg-white px-2 py-2 text-[10px] tabular-nums text-[#40506B]">
+                            {row === "Gap" && typeof value === "number" ? <span className={`font-semibold ${value < 0 ? "text-[#D93F3F]" : "text-[#208B59]"}`}>{value}</span> : value}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  )))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      </motion.section>
+    </motion.div>,
+    document.body,
+  );
+}
+
 export default function SchedulePage() {
   const [payload, setPayload] = useState<ScheduleDashboardData | null>(null);
   const [workspace, setWorkspace] = useState<Workspace>("overview");
@@ -871,6 +1022,10 @@ export default function SchedulePage() {
   const [pendingEdits, setPendingEdits] = useState<Record<string, PendingEdit>>({});
   const [savingPage, setSavingPage] = useState(false);
   const [newHeatmapItem, setNewHeatmapItem] = useState("");
+  const [scheduleMenu, setScheduleMenu] = useState<{ x: number; y: number } | null>(null);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [compareQuery, setCompareQuery] = useState("");
+  const [compareProjects, setCompareProjects] = useState<string[]>([]);
 
   useEffect(() => {
     let cancelled = false;
@@ -956,8 +1111,17 @@ export default function SchedulePage() {
   }, [assignedProjects, payload]);
 
   const filteredProjects = useMemo(
-    () => roadmapProjects.filter((project) => fuzzyProjectMatch(project, projectQuery)).slice(0, 10),
+    () => {
+      const query = projectQuery.trim();
+      if (!query) return [];
+      return roadmapProjects.filter((project) => fuzzyProjectMatch(project, query));
+    },
     [projectQuery, roadmapProjects],
+  );
+
+  const filteredCompareProjects = useMemo(
+    () => roadmapProjects.filter((project) => project !== selectedProject && fuzzyProjectMatch(project, compareQuery)),
+    [compareQuery, roadmapProjects, selectedProject],
   );
 
   function setLocalCell(sheet: ScheduleSheetName, project: string, field: string, value: string) {
@@ -1066,6 +1230,19 @@ export default function SchedulePage() {
     setWorkspace("schedules");
     setProjectDockOpen(false);
     setProjectDockQuery("");
+    setScheduleMenu(null);
+    setCompareOpen(false);
+    setCompareProjects([]);
+    setCompareQuery("");
+  }
+
+  function openScheduleMenu(event: React.MouseEvent<HTMLElement>) {
+    event.preventDefault();
+    const margin = 58;
+    setScheduleMenu({
+      x: Math.min(window.innerWidth - margin, Math.max(margin, event.clientX)),
+      y: Math.min(window.innerHeight - margin, Math.max(margin, event.clientY)),
+    });
   }
 
   if (loading) {
@@ -1177,10 +1354,11 @@ export default function SchedulePage() {
                 type="search"
                 disabled={pageEditing}
                 value={projectQuery}
-                onFocus={() => setProjectPickerOpen(true)}
+                onFocus={() => setProjectPickerOpen(Boolean(projectQuery.trim()))}
                 onChange={(event) => {
-                  setProjectQuery(event.target.value);
-                  setProjectPickerOpen(true);
+                  const nextQuery = event.target.value;
+                  setProjectQuery(nextQuery);
+                  setProjectPickerOpen(Boolean(nextQuery.trim()));
                 }}
                 onKeyDown={(event) => {
                   if (event.key === "Enter" && filteredProjects[0]) openProject(filteredProjects[0]);
@@ -1191,7 +1369,7 @@ export default function SchedulePage() {
                 className="h-10 w-full rounded-xl border border-black/[0.09] bg-[#FBFCFE] px-3.5 text-[12px] text-[#26344E] shadow-[0_8px_22px_-20px_rgba(15,23,42,0.4)] outline-none transition-colors placeholder:text-[#9AA6B8] focus:border-[#0066FF]/40 focus:bg-white disabled:cursor-not-allowed disabled:opacity-55"
               />
               <AnimatePresence>
-                {projectPickerOpen && (
+                {projectPickerOpen && Boolean(projectQuery.trim()) && (
                   <motion.div
                     initial={{ opacity: 0, y: -4, scale: 0.98 }}
                     animate={{ opacity: 1, y: 4, scale: 1 }}
@@ -1299,7 +1477,7 @@ export default function SchedulePage() {
 
           {domain && selectedProject && (
             <motion.div key={workspace} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -5 }}>
-              <div className="overflow-hidden rounded-2xl border border-black/[0.07] bg-white shadow-[0_18px_50px_-38px_rgba(11,18,32,0.55)]">
+              <div onContextMenu={openScheduleMenu} className="overflow-hidden rounded-2xl border border-black/[0.07] bg-white shadow-[0_18px_50px_-38px_rgba(11,18,32,0.55)]">
                 <div className="flex items-center justify-between border-b border-black/[0.06] px-5 py-4">
                   <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#0066FF]">Schedule</p>
                   <div className="flex items-center gap-2">
@@ -1466,7 +1644,6 @@ export default function SchedulePage() {
                                 key={field}
                                 field={field}
                                 display={display}
-                                group={group}
                                 risk={risk}
                                 canEdit={pageEditing}
                                 onRiskDrop={(droppedField) => {
@@ -1496,7 +1673,6 @@ export default function SchedulePage() {
                               key={field}
                               field={field}
                               display={display}
-                              group={domain.label}
                               risk={risk}
                               canEdit={pageEditing}
                               canRename={domain.heatmap === "SW Heatmap" && pageEditing}
@@ -1517,7 +1693,6 @@ export default function SchedulePage() {
                           key={item.id}
                           field={item.id}
                           display={item.label}
-                          group="SW"
                           risk={item.risk}
                           canEdit={pageEditing}
                           canRename={pageEditing}
@@ -1703,6 +1878,61 @@ export default function SchedulePage() {
           </motion.button>
         </div>
       )}
+
+      {scheduleMenu && createPortal(
+        <AnimatePresence>
+          <motion.button
+            key="schedule-menu-dismiss"
+            type="button"
+            aria-label="Close schedule menu"
+            className="fixed inset-0 z-[79] cursor-default bg-transparent"
+            onClick={() => setScheduleMenu(null)}
+            onContextMenu={(event) => { event.preventDefault(); setScheduleMenu(null); }}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+          />
+          <motion.button
+            key="schedule-compare-action"
+            type="button"
+            aria-label="Compare schedules"
+            style={{ left: scheduleMenu.x, top: scheduleMenu.y }}
+            onClick={() => {
+              setScheduleMenu(null);
+              setCompareQuery("");
+              setCompareProjects([]);
+              setCompareOpen(true);
+            }}
+            initial={{ opacity: 0, scale: 0.2, rotate: -16, filter: "blur(8px)" }}
+            animate={{ opacity: 1, scale: 1, rotate: 0, filter: "blur(0px)" }}
+            exit={{ opacity: 0, scale: 0.35, rotate: 10, filter: "blur(6px)" }}
+            transition={{ type: "spring", stiffness: 430, damping: 28 }}
+            className="fixed z-[80] flex h-[86px] w-[86px] -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center gap-1 rounded-full border border-white/80 bg-white/82 text-[#172033] shadow-[0_20px_55px_-18px_rgba(11,18,32,0.48)] backdrop-blur-2xl active:scale-[0.94]"
+          >
+            <span className="grid h-8 w-8 place-items-center rounded-full bg-[#EAF3FF] text-[#0066FF]"><ArrowsLeftRight size={17} weight="bold" aria-hidden="true" /></span>
+            <span className="text-[10px] font-semibold">Compare</span>
+          </motion.button>
+        </AnimatePresence>,
+        document.body,
+      )}
+
+      <AnimatePresence>
+        {compareOpen && domain && selectedProject && (
+          <ScheduleCompareDialog
+            key={`${domain.schedule}:${selectedProject}`}
+            currentProject={selectedProject}
+            selectedProjects={compareProjects}
+            candidateProjects={filteredCompareProjects}
+            query={compareQuery}
+            sheet={domain.schedule}
+            milestones={DOMAIN_MILESTONES[workspace as DomainWorkspace]}
+            records={payload?.tables[domain.schedule] ?? {}}
+            onQueryChange={setCompareQuery}
+            onToggleProject={(project) => setCompareProjects((current) => current.includes(project) ? current.filter((item) => item !== project) : [...current, project])}
+            onClose={() => { setCompareOpen(false); setCompareQuery(""); }}
+          />
+        )}
+      </AnimatePresence>
 
     </div>
   );
