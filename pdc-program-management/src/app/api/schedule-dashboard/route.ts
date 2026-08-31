@@ -18,7 +18,7 @@ import {
 
 export const dynamic = "force-dynamic";
 
-type ProjectMetaMap = Record<string, { designTeam: string; productFamily: string }>;
+type ProjectMetaMap = Record<string, { designTeam: string; productFamily: string; launchYear: string }>;
 
 let dashboardCache: {
   projects: string[];
@@ -57,9 +57,13 @@ export async function GET() {
         readProjectReference().catch(() => ({})),
         readOnepageProjectMeta().catch(() => ({})),
       ]).then(([reference, onepage]) => {
-        const merged: ProjectMetaMap = { ...reference };
+        const merged: ProjectMetaMap = Object.fromEntries(
+          Object.entries(reference).map(([project, meta]) => [project, { ...meta, launchYear: "" }]),
+        );
         for (const [project, meta] of Object.entries(onepage)) {
-          if (meta.designTeam || meta.productFamily) merged[project] = meta;
+          if (meta.designTeam || meta.productFamily) {
+            merged[project] = { ...meta, launchYear: merged[project]?.launchYear ?? "" };
+          }
         }
         return merged;
       }),
@@ -83,10 +87,16 @@ export async function GET() {
     const roadmapProjects = new Set<string>();
     if (roadmapResult.status === "fulfilled") {
       for (const byMonth of Object.values(roadmapResult.value.cells)) {
-        for (const project of Object.values(byMonth)) {
+        for (const [month, project] of Object.entries(byMonth)) {
           if (project.trim()) {
-            projects.add(project.trim());
-            roadmapProjects.add(project.trim());
+            const projectName = project.trim();
+            projects.add(projectName);
+            roadmapProjects.add(projectName);
+            const launchYear = month.slice(0, 4);
+            const currentMeta = projectMeta[projectName] ?? { designTeam: "", productFamily: "", launchYear: "" };
+            if (!currentMeta.launchYear || launchYear < currentMeta.launchYear) {
+              projectMeta[projectName] = { ...currentMeta, launchYear };
+            }
           }
         }
       }

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Eye, EyeSlash, ShieldCheck, UserGear, UserPlus } from "@phosphor-icons/react";
+import { motion } from "framer-motion";
 import { ACCESS_PAGES } from "@/lib/access-pages";
 
 type Status = "Pending" | "Approved" | "Denied";
@@ -57,6 +58,10 @@ export default function AdminPage() {
         setError(payload.warning || "");
       })
       .catch((e) => setError(e.message));
+  }, []);
+
+  useEffect(() => {
+    if (role !== "super_admin") return;
     fetch("/api/admin/access-pages", { cache: "no-store" })
       .then(async (response) => ({ response, payload: await response.json() }))
       .then(({ response, payload }) => {
@@ -64,7 +69,7 @@ export default function AdminPage() {
         setPageSettings(payload.pages);
       })
       .catch((e) => setError(e instanceof Error ? e.message : "Unable to load page settings"));
-  }, []);
+  }, [role]);
 
   useEffect(() => {
     if (!editing && !grantOpen) return;
@@ -213,7 +218,21 @@ export default function AdminPage() {
         <div className="flex flex-col gap-3 border-b border-black/[0.06] p-5 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex rounded-xl bg-[#F2F5FA] p-1">
             {(["Pending", "Approved", "Denied", "All"] as const).map((item) => (
-              <button key={item} onClick={() => setStatus(item)} className={`rounded-lg px-3.5 py-2 text-[12px] font-medium transition-colors ${status === item ? "bg-white text-[#0B1220] shadow-sm" : "text-[#7A88A0]"}`}>{item}</button>
+              <button
+                key={item}
+                type="button"
+                onClick={() => setStatus(item)}
+                className={`relative rounded-lg px-3.5 py-2 text-[12px] font-medium transition-colors active:scale-[0.97] ${status === item ? "text-[#0B1220]" : "text-[#7A88A0] hover:text-[#33415C]"}`}
+              >
+                {status === item && (
+                  <motion.span
+                    layoutId="admin-status-active"
+                    transition={{ type: "spring", bounce: 0, duration: 0.34 }}
+                    className="absolute inset-0 rounded-lg border border-black/[0.06] bg-white shadow-sm"
+                  />
+                )}
+                <span className="relative">{item}</span>
+              </button>
             ))}
           </div>
           <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search name, email or page" className="h-10 w-full rounded-xl border border-black/[0.08] bg-white px-3.5 text-[13px] outline-none placeholder:text-[#A4ADBD] focus:border-[#0066FF]/45 sm:w-[300px]" />
@@ -247,7 +266,7 @@ export default function AdminPage() {
         </div>
       </section>
 
-      <section className="mt-5 rounded-[24px] border border-black/[0.06] bg-white p-5 shadow-[0_22px_70px_-50px_rgba(11,18,32,0.24)]">
+      {role === "super_admin" && <section className="mt-5 rounded-[24px] border border-black/[0.06] bg-white p-5 shadow-[0_22px_70px_-50px_rgba(11,18,32,0.24)]">
         <div>
           <h2 className="text-[14px] font-semibold text-[#172238]">Request access catalog</h2>
           <p className="mt-1 text-[12px] text-[#8290A6]">Choose which permissions appear in the homepage Request Access form.</p>
@@ -271,7 +290,7 @@ export default function AdminPage() {
           ))}
           {pageSettings.length === 0 && <p className="py-4 text-[12px] text-[#96A0B2]">No page settings available</p>}
         </div>
-      </section>
+      </section>}
 
       {role === "super_admin" && (
         <section className="mt-5 rounded-[24px] border border-black/[0.06] bg-white p-5">

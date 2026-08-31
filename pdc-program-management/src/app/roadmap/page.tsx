@@ -620,15 +620,8 @@ export default function RoadmapPage() {
                           {displayValue ? (
                             visible ? (
                               <span
-                                className="rd-pill"
+                                className="rd-pill cursor-pointer"
                                 style={bgColor ? { backgroundColor: bgColor } : undefined}
-                                title={
-                                  meta
-                                    ? `${meta.designTeam || "uncategorized"} / ${
-                                        meta.productFamily || "uncategorized"
-                                      }`
-                                    : undefined
-                                }
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   // 编辑模式:点击进单元格编辑;只读模式:点击打开详情卡片

@@ -6,7 +6,7 @@ import { ACCESS_PAGES } from "@/lib/access-pages";
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  const guard = await requireAdministrator();
+  const guard = await requireAdministrator(true);
   if (!guard.ok) return guard.response;
   try {
     return NextResponse.json({ pages: await listAccessPageSettings() });
@@ -17,7 +17,7 @@ export async function GET() {
 }
 
 export async function PATCH(request: Request) {
-  const guard = await requireAdministrator();
+  const guard = await requireAdministrator(true);
   if (!guard.ok) return guard.response;
   let body: { page?: string; visible?: boolean };
   try { body = await request.json(); } catch {

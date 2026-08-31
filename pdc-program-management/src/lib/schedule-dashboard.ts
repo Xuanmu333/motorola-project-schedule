@@ -114,7 +114,7 @@ export type ScheduleTablesData = Record<
 export interface ScheduleDashboardData {
   projects: string[];
   roadmapProjects: string[];
-  projectMeta: Record<string, { designTeam: string; productFamily: string }>;
+  projectMeta: Record<string, { designTeam: string; productFamily: string; launchYear: string }>;
   tables: ScheduleTablesData;
   canEdit: boolean;
   canEditScopes?: { hw: boolean; sw: boolean; camera: boolean };

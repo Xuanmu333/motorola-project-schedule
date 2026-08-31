@@ -425,7 +425,27 @@ function quotedSheetTitle(title: string): string {
   return `'${title.replaceAll("'", "''")}'`;
 }
 
-function scheduleTableRecords(values: unknown[][]): Record<string, Record<string, string>> {
+const GOOGLE_SHEETS_DATE_EPOCH = Date.UTC(1899, 11, 30);
+
+function isScheduleDateField(sheetTitle: ScheduleSheetName, field: string): boolean {
+  return sheetTitle.endsWith(" Schedule")
+    && !["Project", "Status", "Phase", "Owner", "Regions Config"].includes(field)
+    && !field.startsWith("Region ");
+}
+
+function scheduleCellValue(sheetTitle: ScheduleSheetName, field: string, value: unknown): string {
+  if (typeof value === "number" && Number.isFinite(value) && isScheduleDateField(sheetTitle, field)) {
+    return new Date(GOOGLE_SHEETS_DATE_EPOCH + Math.round(value * 86_400_000))
+      .toISOString()
+      .slice(0, 10);
+  }
+  return String(value ?? "").trim();
+}
+
+function scheduleTableRecords(
+  sheetTitle: ScheduleSheetName,
+  values: unknown[][],
+): Record<string, Record<string, string>> {
   const header = (values[0] ?? []).map((value) => String(value ?? "").trim());
   if (header[0] !== "Project") return {};
 
@@ -436,7 +456,7 @@ function scheduleTableRecords(values: unknown[][]): Record<string, Record<string
     const record: Record<string, string> = {};
     for (let col = 1; col < header.length; col++) {
       if (!header[col]) continue;
-      record[header[col]] = String(row[col] ?? "").trim();
+      record[header[col]] = scheduleCellValue(sheetTitle, header[col], row[col]);
     }
     records[project] = record;
   }
@@ -451,11 +471,12 @@ export async function readScheduleDashboardTables(
   const response = await sheets.spreadsheets.values.batchGet({
     spreadsheetId,
     ranges: names.map(quotedSheetTitle),
-    valueRenderOption: "FORMATTED_VALUE",
+    valueRenderOption: "UNFORMATTED_VALUE",
+    dateTimeRenderOption: "SERIAL_NUMBER",
   });
   const entries = names.map((name, index) => [
     name,
-    scheduleTableRecords((response.data.valueRanges?.[index]?.values ?? []) as unknown[][]),
+    scheduleTableRecords(name, (response.data.valueRanges?.[index]?.values ?? []) as unknown[][]),
   ] as const);
   return Object.fromEntries(entries) as ScheduleTablesData;
 }

@@ -9,7 +9,7 @@ export interface AccessPage {
 
 export const ACCESS_PAGES: AccessPage[] = [
   { id: "roadmap", label: "Roadmap", path: "/roadmap", group: "Database" },
-  { id: "schedule", label: "Schedule", path: "/schedule", group: "Database" },
+  { id: "schedule", label: "Schedule · Overview", path: "/schedule", group: "Database" },
   { id: "schedule-hw", label: "Schedule · HW Status", path: "/schedule?status=hw", group: "Database" },
   { id: "schedule-sw", label: "Schedule · SW Status", path: "/schedule?status=sw", group: "Database" },
   { id: "schedule-camera", label: "Schedule · Camera Status", path: "/schedule?status=camera", group: "Database" },

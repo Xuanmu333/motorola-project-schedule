@@ -10,7 +10,9 @@ import {
   CaretRight,
   Check,
   CheckCircle,
+  ArrowsInSimple,
   ArrowsLeftRight,
+  ArrowsOutSimple,
   LinkSimple,
   MagnifyingGlass,
   PencilSimple,
@@ -54,6 +56,8 @@ type SwHeatmapConfig = { hidden: string[]; custom: SwHeatmapCustomOption[] };
 const PROJECT_DRAG_TYPE = "application/x-pdc-project";
 const STATUS_DRAG_TYPE = "application/x-pdc-status";
 const NOT_STARTED_DRAG_VALUE = "__not_started__";
+const COMPARE_ALL = "__all__";
+const COMPARE_UNCATEGORIZED = "__uncategorized__";
 
 const RISK_STYLE: Record<RiskLevel, { label: string; color: string; tint: string }> = {
   low: { label: "Low risk", color: "#28A96B", tint: "#EAF8F0" },
@@ -857,8 +861,10 @@ function ScheduleCompareDialog({
   sheet,
   milestones,
   records,
+  projectMeta,
   onQueryChange,
   onToggleProject,
+  onSetProjects,
   onClose,
 }: {
   currentProject: string;
@@ -868,10 +874,17 @@ function ScheduleCompareDialog({
   sheet: "HW Schedule" | "SW Schedule" | "Camera Schedule";
   milestones: readonly string[];
   records: Record<string, Record<string, string>>;
+  projectMeta: ScheduleDashboardData["projectMeta"];
   onQueryChange: (value: string) => void;
   onToggleProject: (project: string) => void;
+  onSetProjects: (projects: string[]) => void;
   onClose: () => void;
 }) {
+  const [maximized, setMaximized] = useState(false);
+  const [designTeam, setDesignTeam] = useState(COMPARE_ALL);
+  const [productFamily, setProductFamily] = useState(COMPARE_ALL);
+  const [launchYear, setLaunchYear] = useState(COMPARE_ALL);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();
@@ -881,10 +894,46 @@ function ScheduleCompareDialog({
   }, [onClose]);
 
   const comparedProjects = [currentProject, ...selectedProjects];
+  const filterOptions = useMemo(() => {
+    const designs = new Set<string>();
+    const families = new Set<string>();
+    const years = new Set<string>();
+    let missingDesign = false;
+    let missingFamily = false;
+    let missingYear = false;
+    for (const project of candidateProjects) {
+      const meta = projectMeta[project];
+      if (meta?.designTeam) designs.add(meta.designTeam); else missingDesign = true;
+      if (meta?.productFamily) families.add(meta.productFamily); else missingFamily = true;
+      if (meta?.launchYear) years.add(meta.launchYear); else missingYear = true;
+    }
+    return {
+      designs: [...designs].sort(), families: [...families].sort(), years: [...years].sort(),
+      missingDesign, missingFamily, missingYear,
+    };
+  }, [candidateProjects, projectMeta]);
+  const visibleCandidates = useMemo(() => candidateProjects.filter((project) => {
+    const meta = projectMeta[project];
+    if (!fuzzyProjectMatch(project, query)) return false;
+    if (designTeam !== COMPARE_ALL && (meta?.designTeam || COMPARE_UNCATEGORIZED) !== designTeam) return false;
+    if (productFamily !== COMPARE_ALL && (meta?.productFamily || COMPARE_UNCATEGORIZED) !== productFamily) return false;
+    if (launchYear !== COMPARE_ALL && (meta?.launchYear || COMPARE_UNCATEGORIZED) !== launchYear) return false;
+    return true;
+  }), [candidateProjects, designTeam, launchYear, productFamily, projectMeta, query]);
+  const allVisibleSelected = visibleCandidates.length > 0 && visibleCandidates.every((project) => selectedProjects.includes(project));
+
+  function toggleVisibleProjects() {
+    if (allVisibleSelected) {
+      const visibleSet = new Set(visibleCandidates);
+      onSetProjects(selectedProjects.filter((project) => !visibleSet.has(project)));
+      return;
+    }
+    onSetProjects([...new Set([...selectedProjects, ...visibleCandidates])]);
+  }
 
   return createPortal(
     <motion.div
-      className="fixed inset-0 z-[90] flex items-center justify-center bg-[#0B1220]/20 p-5 backdrop-blur-[3px]"
+      className="fixed inset-0 z-[90] flex items-center justify-center bg-[#0B1220]/20 p-3 backdrop-blur-[3px]"
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
@@ -893,6 +942,7 @@ function ScheduleCompareDialog({
       }}
     >
       <motion.section
+        layout
         role="dialog"
         aria-modal="true"
         aria-labelledby="schedule-compare-title"
@@ -900,16 +950,26 @@ function ScheduleCompareDialog({
         animate={{ opacity: 1, y: 0, scale: 1, filter: "blur(0px)" }}
         exit={{ opacity: 0, y: 18, scale: 0.975, filter: "blur(7px)" }}
         transition={{ type: "spring", stiffness: 390, damping: 34 }}
-        className="flex h-[min(82vh,760px)] w-full max-w-[1420px] flex-col overflow-hidden rounded-[28px] border border-white/75 bg-white/90 shadow-[0_40px_110px_-38px_rgba(11,18,32,0.55)] backdrop-blur-2xl"
+        className={`flex w-full flex-col overflow-hidden border border-white/75 bg-white/90 shadow-[0_40px_110px_-38px_rgba(11,18,32,0.55)] backdrop-blur-2xl ${maximized ? "h-[calc(100vh-24px)] max-w-none rounded-[22px]" : "h-[min(82vh,760px)] max-w-[1420px] rounded-[28px]"}`}
       >
         <header className="flex shrink-0 items-center justify-between border-b border-black/[0.06] px-6 py-4">
           <div>
             <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-[#0066FF]">{sheet}</p>
             <h2 id="schedule-compare-title" className="mt-1 text-[21px] font-semibold tracking-[-0.025em] text-[#0B1220]">Compare schedules</h2>
           </div>
-          <button type="button" aria-label="Close comparison" onClick={onClose} className="grid h-9 w-9 place-items-center rounded-full bg-[#EEF2F7] text-[#53617A] transition-transform active:scale-[0.9]">
-            <X size={17} weight="bold" aria-hidden="true" />
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              aria-label={maximized ? "Restore comparison window" : "Maximize comparison window"}
+              onClick={() => setMaximized((current) => !current)}
+              className="grid h-9 w-9 cursor-pointer place-items-center rounded-full bg-[#EEF2F7] text-[#53617A] transition-[background-color,transform] hover:bg-[#E3E9F1] active:scale-[0.9]"
+            >
+              {maximized ? <ArrowsInSimple size={17} weight="bold" aria-hidden="true" /> : <ArrowsOutSimple size={17} weight="bold" aria-hidden="true" />}
+            </button>
+            <button type="button" aria-label="Close comparison" onClick={onClose} className="grid h-9 w-9 cursor-pointer place-items-center rounded-full bg-[#EEF2F7] text-[#53617A] transition-[background-color,transform] hover:bg-[#E3E9F1] active:scale-[0.9]">
+              <X size={17} weight="bold" aria-hidden="true" />
+            </button>
+          </div>
         </header>
 
         <div className="grid min-h-0 flex-1 lg:grid-cols-[280px_minmax(0,1fr)]">
@@ -925,13 +985,37 @@ function ScheduleCompareDialog({
                 className="h-10 w-full rounded-xl border border-black/[0.08] bg-white/85 pl-9 pr-3 text-[12px] text-[#26344E] outline-none focus:border-[#0066FF]/40 focus:ring-4 focus:ring-[#0066FF]/[0.08]"
               />
             </label>
+            <div className="mt-2.5 grid gap-1.5">
+              <select value={designTeam} onChange={(event) => setDesignTeam(event.target.value)} aria-label="Filter by Design Team" className="h-8 cursor-pointer rounded-lg border border-black/[0.07] bg-white/80 px-2.5 text-[10.5px] font-medium text-[#40506B] outline-none focus:border-[#0066FF]/35">
+                <option value={COMPARE_ALL}>Design Team · All</option>
+                {filterOptions.designs.map((value) => <option key={value} value={value}>{value}</option>)}
+                {filterOptions.missingDesign && <option value={COMPARE_UNCATEGORIZED}>Uncategorized</option>}
+              </select>
+              <select value={productFamily} onChange={(event) => setProductFamily(event.target.value)} aria-label="Filter by Product Family" className="h-8 cursor-pointer rounded-lg border border-black/[0.07] bg-white/80 px-2.5 text-[10.5px] font-medium text-[#40506B] outline-none focus:border-[#0066FF]/35">
+                <option value={COMPARE_ALL}>Product Family · All</option>
+                {filterOptions.families.map((value) => <option key={value} value={value}>{value}</option>)}
+                {filterOptions.missingFamily && <option value={COMPARE_UNCATEGORIZED}>Uncategorized</option>}
+              </select>
+              <select value={launchYear} onChange={(event) => setLaunchYear(event.target.value)} aria-label="Filter by Launch Year" className="h-8 cursor-pointer rounded-lg border border-black/[0.07] bg-white/80 px-2.5 text-[10.5px] font-medium text-[#40506B] outline-none focus:border-[#0066FF]/35">
+                <option value={COMPARE_ALL}>Launch Year · All</option>
+                {filterOptions.years.map((value) => <option key={value} value={value}>{value}</option>)}
+                {filterOptions.missingYear && <option value={COMPARE_UNCATEGORIZED}>Uncategorized</option>}
+              </select>
+            </div>
+            <div className="mt-2 flex items-center gap-2">
+              <button type="button" disabled={visibleCandidates.length === 0} onClick={toggleVisibleProjects} className="min-w-0 flex-1 cursor-pointer truncate rounded-lg bg-[#EAF3FF] px-2.5 py-2 text-[10px] font-semibold text-[#1262C7] transition-[background-color,transform] hover:bg-[#DCEBFF] active:scale-[0.98] disabled:cursor-default disabled:opacity-45">
+                {allVisibleSelected ? `Remove filtered (${visibleCandidates.length})` : `Select filtered (${visibleCandidates.length})`}
+              </button>
+              {selectedProjects.length > 0 && <button type="button" onClick={() => onSetProjects([])} className="cursor-pointer rounded-lg px-2 py-2 text-[10px] font-semibold text-[#748196] hover:bg-black/[0.04]">Clear</button>}
+            </div>
             <div className="mt-3 rounded-xl border border-[#0066FF]/15 bg-[#EEF5FF] px-3 py-2.5">
               <p className="truncate text-[11px] font-semibold text-[#17375E]">{currentProject}</p>
               <p className="mt-0.5 text-[9px] font-medium uppercase tracking-[0.12em] text-[#2671D9]">Current project</p>
             </div>
             <div className="mt-2 min-h-0 flex-1 space-y-1 overflow-y-auto pr-1">
-              {candidateProjects.map((project) => {
+              {visibleCandidates.map((project) => {
                 const selected = selectedProjects.includes(project);
+                const meta = projectMeta[project];
                 return (
                   <button
                     key={project}
@@ -943,11 +1027,14 @@ function ScheduleCompareDialog({
                     <span className={`grid h-4 w-4 shrink-0 place-items-center rounded-[5px] border ${selected ? "border-white/30 bg-white text-[#0B1220]" : "border-black/[0.13] bg-white"}`}>
                       {selected && <Check size={10} weight="bold" aria-hidden="true" />}
                     </span>
-                    <span className="truncate">{project}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate">{project}</span>
+                      <span className={`mt-0.5 block truncate text-[8.5px] ${selected ? "text-white/60" : "text-[#96A0B2]"}`}>{meta?.productFamily || "Uncategorized"}{meta?.launchYear ? ` · ${meta.launchYear}` : ""}</span>
+                    </span>
                   </button>
                 );
               })}
-              {candidateProjects.length === 0 && <p className="px-3 py-6 text-center text-[11px] text-[#8A97AA]">No matching projects</p>}
+              {visibleCandidates.length === 0 && <p className="px-3 py-6 text-center text-[11px] text-[#8A97AA]">No matching projects</p>}
             </div>
           </aside>
 
@@ -1119,9 +1206,9 @@ export default function SchedulePage() {
     [projectQuery, roadmapProjects],
   );
 
-  const filteredCompareProjects = useMemo(
-    () => roadmapProjects.filter((project) => project !== selectedProject && fuzzyProjectMatch(project, compareQuery)),
-    [compareQuery, roadmapProjects, selectedProject],
+  const comparisonCandidateProjects = useMemo(
+    () => roadmapProjects.filter((project) => project !== selectedProject),
+    [roadmapProjects, selectedProject],
   );
 
   function setLocalCell(sheet: ScheduleSheetName, project: string, field: string, value: string) {
@@ -1922,13 +2009,15 @@ export default function SchedulePage() {
             key={`${domain.schedule}:${selectedProject}`}
             currentProject={selectedProject}
             selectedProjects={compareProjects}
-            candidateProjects={filteredCompareProjects}
+            candidateProjects={comparisonCandidateProjects}
             query={compareQuery}
             sheet={domain.schedule}
             milestones={DOMAIN_MILESTONES[workspace as DomainWorkspace]}
             records={payload?.tables[domain.schedule] ?? {}}
+            projectMeta={payload?.projectMeta ?? {}}
             onQueryChange={setCompareQuery}
             onToggleProject={(project) => setCompareProjects((current) => current.includes(project) ? current.filter((item) => item !== project) : [...current, project])}
+            onSetProjects={setCompareProjects}
             onClose={() => { setCompareOpen(false); setCompareQuery(""); }}
           />
         )}
