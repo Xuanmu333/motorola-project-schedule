@@ -29,6 +29,7 @@ export type RoadmapContextMenuState = {
 };
 
 const ALL = "__all__";
+const UNCATEGORIZED = "__uncategorized__";
 const SPEC_FIELDS = ONEPAGE_FIELDS.filter(
   (field) => !["Design Team", "Product Family", "SKU"].includes(field),
 );
@@ -174,20 +175,75 @@ export function RoadmapRadialMenu({
 
 export function RoadmapCompareDialog({
   currentProject,
-  projects,
+  placements,
   onClose,
 }: {
   currentProject: string;
-  projects: string[];
+  placements: RoadmapPlacement[];
   onClose: () => void;
 }) {
   const [maximized, setMaximized] = useState(false);
   const [query, setQuery] = useState("");
+  const [designTeam, setDesignTeam] = useState(ALL);
+  const [productFamily, setProductFamily] = useState(ALL);
+  const [launchYear, setLaunchYear] = useState(ALL);
   const [selected, setSelected] = useState<string[]>([]);
   const [details, setDetails] = useState<Record<string, Record<string, string>>>({});
   const compared = [currentProject, ...selected];
   const loading = compared.some((project) => !details[project]);
-  const candidates = projects.filter((project) => project !== currentProject && projectMatches(project, query));
+  const projectMeta = useMemo(() => {
+    const map = new Map<string, { designTeam: string; productFamily: string; launchYear: string }>();
+    for (const placement of placements) {
+      if (map.has(placement.project)) continue;
+      map.set(placement.project, {
+        designTeam: placement.meta.designTeam || "",
+        productFamily: placement.meta.productFamily || "",
+        launchYear: placement.month.split("-")[0] || "",
+      });
+    }
+    return map;
+  }, [placements]);
+  const projects = useMemo(() => [...projectMeta.keys()].sort(), [projectMeta]);
+  const filterOptions = useMemo(() => {
+    const designs = new Set<string>();
+    const families = new Set<string>();
+    const years = new Set<string>();
+    let missingDesign = false;
+    let missingFamily = false;
+    let missingYear = false;
+    for (const project of projects) {
+      const meta = projectMeta.get(project);
+      if (meta?.designTeam) designs.add(meta.designTeam); else missingDesign = true;
+      if (meta?.productFamily) families.add(meta.productFamily); else missingFamily = true;
+      if (meta?.launchYear) years.add(meta.launchYear); else missingYear = true;
+    }
+    return {
+      designs: [...designs].sort(),
+      families: [...families].sort(),
+      years: [...years].sort(),
+      missingDesign,
+      missingFamily,
+      missingYear,
+    };
+  }, [projectMeta, projects]);
+  const candidates = useMemo(() => projects.filter((project) => {
+    if (project === currentProject || !projectMatches(project, query)) return false;
+    const meta = projectMeta.get(project);
+    if (designTeam !== ALL && (meta?.designTeam || UNCATEGORIZED) !== designTeam) return false;
+    if (productFamily !== ALL && (meta?.productFamily || UNCATEGORIZED) !== productFamily) return false;
+    if (launchYear !== ALL && (meta?.launchYear || UNCATEGORIZED) !== launchYear) return false;
+    return true;
+  }), [currentProject, designTeam, launchYear, productFamily, projectMeta, projects, query]);
+  const allVisibleSelected = candidates.length > 0 && candidates.every((project) => selected.includes(project));
+
+  function toggleVisibleProjects() {
+    if (allVisibleSelected) {
+      const visible = new Set(candidates);
+      setSelected((current) => current.filter((project) => !visible.has(project)));
+      return;
+    }
+    setSelected((current) => [...new Set([...current, ...candidates])]);
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -232,6 +288,29 @@ export function RoadmapCompareDialog({
               className="h-10 w-full rounded-xl border border-black/[0.08] bg-white/85 pl-9 pr-3 text-[12px] text-[#26344E] outline-none focus:border-[#0066FF]/40 focus:ring-4 focus:ring-[#0066FF]/[0.08]"
             />
           </label>
+          <div className="mt-2.5 grid gap-1.5">
+            <select value={designTeam} onChange={(event) => setDesignTeam(event.target.value)} aria-label="Filter by Design Team" className="h-10 cursor-pointer rounded-xl border border-black/[0.07] bg-white/85 px-3 text-[11px] font-medium text-[#40506B] outline-none focus:border-[#0066FF]/35">
+              <option value={ALL}>Design Team · All</option>
+              {filterOptions.designs.map((value) => <option key={value} value={value}>{value}</option>)}
+              {filterOptions.missingDesign && <option value={UNCATEGORIZED}>Uncategorized</option>}
+            </select>
+            <select value={productFamily} onChange={(event) => setProductFamily(event.target.value)} aria-label="Filter by Product Family" className="h-10 cursor-pointer rounded-xl border border-black/[0.07] bg-white/85 px-3 text-[11px] font-medium text-[#40506B] outline-none focus:border-[#0066FF]/35">
+              <option value={ALL}>Product Family · All</option>
+              {filterOptions.families.map((value) => <option key={value} value={value}>{value}</option>)}
+              {filterOptions.missingFamily && <option value={UNCATEGORIZED}>Uncategorized</option>}
+            </select>
+            <select value={launchYear} onChange={(event) => setLaunchYear(event.target.value)} aria-label="Filter by Launch Year" className="h-10 cursor-pointer rounded-xl border border-black/[0.07] bg-white/85 px-3 text-[11px] font-medium text-[#40506B] outline-none focus:border-[#0066FF]/35">
+              <option value={ALL}>Launch Year · All</option>
+              {filterOptions.years.map((value) => <option key={value} value={value}>{value}</option>)}
+              {filterOptions.missingYear && <option value={UNCATEGORIZED}>Uncategorized</option>}
+            </select>
+          </div>
+          <div className="mt-2 flex items-center gap-2">
+            <button type="button" disabled={candidates.length === 0} onClick={toggleVisibleProjects} className="min-w-0 flex-1 cursor-pointer truncate rounded-xl bg-[#EAF3FF] px-3 py-2.5 text-[10.5px] font-semibold text-[#1262C7] transition-[background-color,transform] hover:bg-[#DCEBFF] active:scale-[0.98] disabled:cursor-default disabled:opacity-45">
+              {allVisibleSelected ? `Remove filtered (${candidates.length})` : `Select filtered (${candidates.length})`}
+            </button>
+            {selected.length > 0 && <button type="button" onClick={() => setSelected([])} className="cursor-pointer rounded-xl px-2 py-2.5 text-[10px] font-semibold text-[#748196] hover:bg-black/[0.04]">Clear</button>}
+          </div>
           <div className="mt-3 rounded-xl border border-[#0066FF]/15 bg-[#EEF5FF] px-3 py-2.5">
             <p className="truncate text-[11px] font-semibold text-[#17375E]">{currentProject}</p>
             <p className="mt-0.5 text-[9px] font-medium uppercase tracking-[0.12em] text-[#2671D9]">Current project</p>
@@ -239,6 +318,7 @@ export function RoadmapCompareDialog({
           <div className="mt-2 min-h-0 flex-1 space-y-1 overflow-y-auto pr-1">
             {candidates.map((project) => {
               const active = selected.includes(project);
+              const meta = projectMeta.get(project);
               return (
                 <button
                   key={project}
@@ -250,7 +330,10 @@ export function RoadmapCompareDialog({
                   <span className={`grid h-4 w-4 shrink-0 place-items-center rounded-[5px] border ${active ? "border-white/30 bg-white text-[#0B1220]" : "border-black/[0.13] bg-white"}`}>
                     {active && <Check size={10} weight="bold" />}
                   </span>
-                  <span className="truncate">{project}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate">{project}</span>
+                    <span className={`mt-0.5 block truncate text-[8.5px] ${active ? "text-white/60" : "text-[#96A0B2]"}`}>{meta?.productFamily || "Uncategorized"}{meta?.launchYear ? ` · ${meta.launchYear}` : ""}</span>
+                  </span>
                 </button>
               );
             })}

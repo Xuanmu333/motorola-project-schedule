@@ -1032,6 +1032,14 @@
       container.appendChild(ai);
     }
     addAiAssistant();
+    (function addAnalyzer() {
+      var analyzer = document.createElement('a');
+      analyzer.href = '/analyzer';
+      analyzer.className = 'lnd-nav-btn';
+      analyzer.textContent = 'Analyzer';
+      bindAuxHover(analyzer);
+      container.appendChild(analyzer);
+    })();
     fetch('/api/me', { credentials: 'same-origin', cache: 'no-store' })
       .then(function (response) { return response.ok ? response.json() : null; })
       .then(function (me) {

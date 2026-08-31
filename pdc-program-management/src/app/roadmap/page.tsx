@@ -306,11 +306,6 @@ export default function RoadmapPage() {
     return placements;
   }, [data]);
 
-  const roadmapProjects = useMemo(
-    () => [...new Set(roadmapPlacements.map((item) => item.project))].sort(),
-    [roadmapPlacements],
-  );
-
   function openProjectMenu(event: React.MouseEvent<HTMLElement>, project: string) {
     event.preventDefault();
     event.stopPropagation();
@@ -876,7 +871,7 @@ export default function RoadmapPage() {
         {compareProject && (
           <RoadmapCompareDialog
             currentProject={compareProject}
-            projects={roadmapProjects}
+            placements={roadmapPlacements}
             onClose={() => setCompareProject(null)}
           />
         )}
