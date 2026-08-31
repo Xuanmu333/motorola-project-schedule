@@ -17,6 +17,13 @@ import {
   ALL,
   UNCATEGORIZED,
 } from "@/lib/roadmap-controls";
+import {
+  RoadmapCompareDialog,
+  RoadmapExploreDialog,
+  RoadmapRadialMenu,
+  type RoadmapContextMenuState,
+  type RoadmapPlacement,
+} from "./RoadmapInsights";
 
 interface Me {
   email: string | null;
@@ -129,6 +136,9 @@ export default function RoadmapPage() {
   const [editingDetail, setEditingDetail] = useState(false);
   const [detailDraft, setDetailDraft] = useState<Record<string, string>>({});
   const [detailSaving, setDetailSaving] = useState(false);
+  const [projectMenu, setProjectMenu] = useState<RoadmapContextMenuState | null>(null);
+  const [compareProject, setCompareProject] = useState<string | null>(null);
+  const [exploreOpen, setExploreOpen] = useState(false);
   // 打开时序令牌:防止快速点击多个胶囊时响应乱序覆盖
   const openSeq = useRef(0);
 
@@ -272,6 +282,45 @@ export default function RoadmapPage() {
     if (!m) return { designTeam: "", productFamily: "" };
     return m;
   };
+
+  const roadmapPlacements = useMemo<RoadmapPlacement[]>(() => {
+    const placements: RoadmapPlacement[] = [];
+    const sourcePrices = [...new Set(data?.prices ?? [])];
+    const sourceMonths = data?.months ?? [];
+    for (const price of sourcePrices) {
+      for (const month of sourceMonths) {
+        const project = data?.cells[price]?.[month]?.trim();
+        if (!project) continue;
+        const onepageMeta = data?.onepageProjects?.[project];
+        const referenceMeta = data?.projects?.[project];
+        placements.push({
+          project,
+          price,
+          month,
+          meta: onepageMeta && (onepageMeta.designTeam || onepageMeta.productFamily)
+            ? onepageMeta
+            : referenceMeta ?? { designTeam: "", productFamily: "" },
+        });
+      }
+    }
+    return placements;
+  }, [data]);
+
+  const roadmapProjects = useMemo(
+    () => [...new Set(roadmapPlacements.map((item) => item.project))].sort(),
+    [roadmapPlacements],
+  );
+
+  function openProjectMenu(event: React.MouseEvent<HTMLElement>, project: string) {
+    event.preventDefault();
+    event.stopPropagation();
+    const radius = 70;
+    setProjectMenu({
+      project,
+      x: Math.min(window.innerWidth - radius, Math.max(radius, event.clientX)),
+      y: Math.min(window.innerHeight - radius, Math.max(radius, event.clientY)),
+    });
+  }
 
   /** 是否通过当前组合筛选 */
   const matchesFilter = (meta: ProjectMeta): boolean => {
@@ -622,6 +671,7 @@ export default function RoadmapPage() {
                               <span
                                 className="rd-pill cursor-pointer"
                                 style={bgColor ? { backgroundColor: bgColor } : undefined}
+                                onContextMenu={(event) => openProjectMenu(event, displayValue)}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   // 编辑模式:点击进单元格编辑;只读模式:点击打开详情卡片
@@ -806,6 +856,37 @@ export default function RoadmapPage() {
           </button>
         </div>
       )}
+
+      {projectMenu && (
+        <RoadmapRadialMenu
+          menu={projectMenu}
+          onClose={() => setProjectMenu(null)}
+          onCompare={() => {
+            setCompareProject(projectMenu.project);
+            setProjectMenu(null);
+          }}
+          onExplore={() => {
+            setExploreOpen(true);
+            setProjectMenu(null);
+          }}
+        />
+      )}
+
+      <AnimatePresence>
+        {compareProject && (
+          <RoadmapCompareDialog
+            currentProject={compareProject}
+            projects={roadmapProjects}
+            onClose={() => setCompareProject(null)}
+          />
+        )}
+        {exploreOpen && (
+          <RoadmapExploreDialog
+            placements={roadmapPlacements}
+            onClose={() => setExploreOpen(false)}
+          />
+        )}
+      </AnimatePresence>
 
       {/* ════════ 项目详情右侧卡片 ════════ */}
       <AnimatePresence>

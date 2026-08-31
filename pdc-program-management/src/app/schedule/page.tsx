@@ -1564,7 +1564,7 @@ export default function SchedulePage() {
 
           {domain && selectedProject && (
             <motion.div key={workspace} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -5 }}>
-              <div onContextMenu={openScheduleMenu} className="overflow-hidden rounded-2xl border border-black/[0.07] bg-white shadow-[0_18px_50px_-38px_rgba(11,18,32,0.55)]">
+              <div onContextMenuCapture={openScheduleMenu} className="overflow-hidden rounded-2xl border border-black/[0.07] bg-white shadow-[0_18px_50px_-38px_rgba(11,18,32,0.55)]">
                 <div className="flex items-center justify-between border-b border-black/[0.06] px-5 py-4">
                   <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#0066FF]">Schedule</p>
                   <div className="flex items-center gap-2">
@@ -1677,7 +1677,7 @@ export default function SchedulePage() {
                         draggable={pageEditing}
                         onDragStart={() => setDraggedRisk(risk)}
                         onDragEnd={() => setDraggedRisk(null)}
-                        className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1.5 text-[10px] font-semibold transition-transform ${draggedRisk === risk ? "scale-[1.03] border-[#0066FF]/35" : "border-black/[0.07]"}`}
+                        className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1.5 text-[10px] font-semibold transition-transform ${pageEditing ? "cursor-grab active:cursor-grabbing" : "cursor-default"} ${draggedRisk === risk ? "scale-[1.03] border-[#0066FF]/35" : "border-black/[0.07]"}`}
                         style={{ backgroundColor: RISK_STYLE[risk].tint, color: RISK_STYLE[risk].color }}
                       >
                         <span className="h-2 w-2 rounded-sm" style={{ backgroundColor: RISK_STYLE[risk].color }} />
@@ -1994,7 +1994,7 @@ export default function SchedulePage() {
             animate={{ opacity: 1, scale: 1, rotate: 0, filter: "blur(0px)" }}
             exit={{ opacity: 0, scale: 0.35, rotate: 10, filter: "blur(6px)" }}
             transition={{ type: "spring", stiffness: 430, damping: 28 }}
-            className="fixed z-[80] flex h-[86px] w-[86px] -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center gap-1 rounded-full border border-white/80 bg-white/82 text-[#172033] shadow-[0_20px_55px_-18px_rgba(11,18,32,0.48)] backdrop-blur-2xl active:scale-[0.94]"
+            className="fixed z-[80] flex h-[86px] w-[86px] -translate-x-1/2 -translate-y-1/2 cursor-pointer flex-col items-center justify-center gap-1 rounded-full border border-white/80 bg-white/82 text-[#172033] shadow-[0_20px_55px_-18px_rgba(11,18,32,0.48)] backdrop-blur-2xl active:scale-[0.94]"
           >
             <span className="grid h-8 w-8 place-items-center rounded-full bg-[#EAF3FF] text-[#0066FF]"><ArrowsLeftRight size={17} weight="bold" aria-hidden="true" /></span>
             <span className="text-[10px] font-semibold">Compare</span>
