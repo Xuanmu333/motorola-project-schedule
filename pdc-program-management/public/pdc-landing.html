@@ -635,15 +635,62 @@
     })();
 
 
-    // NextAuth v5:登录表单需要 CSRF token(页面加载时预取)
+    // NextAuth v5:每次登录时现场获取 CSRF cookie/token,准备好后再提交。
+    // 页面加载时异步预取会产生竞态,也可能在页面长时间打开后变成过期 token。
+    var loginForm = document.getElementById('login-form');
     var csrfInputs = document.querySelectorAll('form[data-auth-form] input[name="csrfToken"]');
-    if (csrfInputs.length) {
-      fetch('/api/auth/csrf', { credentials: 'same-origin' })
-        .then(function (r) { return r.json(); })
-        .then(function (d) {
-          if (d && d.csrfToken) csrfInputs.forEach(function (input) { input.value = d.csrfToken; });
+    var csrfRequest = null;
+
+    function loadCsrfToken() {
+      if (csrfRequest) return csrfRequest;
+      csrfRequest = fetch('/api/auth/csrf', {
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'Cache-Control': 'no-store' }
+      })
+        .then(function (r) {
+          if (!r.ok) throw new Error('CSRF request failed');
+          return r.json();
         })
-        .catch(function () {});
+        .then(function (d) {
+          if (!d || !d.csrfToken) throw new Error('CSRF token missing');
+          csrfInputs.forEach(function (input) { input.value = d.csrfToken; });
+          csrfRequest = null;
+          return d.csrfToken;
+        })
+        .catch(function (error) {
+          csrfRequest = null;
+          throw error;
+        });
+      return csrfRequest;
+    }
+
+    if (loginForm) {
+      loginForm.addEventListener('submit', function (event) {
+        event.preventDefault();
+        var button = document.getElementById('btn-login');
+        if (button) {
+          button.disabled = true;
+          button.setAttribute('aria-busy', 'true');
+        }
+        loadCsrfToken()
+          .then(function () {
+            // 调用原生 submit,避免再次触发本监听器。
+            HTMLFormElement.prototype.submit.call(loginForm);
+          })
+          .catch(function () {
+            if (button) {
+              button.disabled = false;
+              button.removeAttribute('aria-busy');
+            }
+            var box = document.getElementById('login-notice');
+            var txt = document.getElementById('login-notice-text');
+            if (box && txt) {
+              txt.textContent = '无法建立安全登录会话，请检查网络后重试。';
+              box.hidden = false;
+            }
+          });
+      });
     }
 
     // Login state — reflect session status on the Login button,
