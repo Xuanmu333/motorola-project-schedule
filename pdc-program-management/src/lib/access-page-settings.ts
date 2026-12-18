@@ -1,9 +1,9 @@
 import { google, type sheets_v4 } from "googleapis";
 import { ACCESS_PAGES } from "@/lib/access-pages";
+import { createReadCache } from "@/lib/read-cache";
 
 const SETTINGS_SHEET = "Access Page Settings";
 const SETTINGS_RANGE = `'${SETTINGS_SHEET}'!A:C`;
-const CACHE_TTL_MS = 30_000;
 
 export interface AccessPageSetting {
   id: string;
@@ -12,7 +12,6 @@ export interface AccessPageSetting {
 }
 
 let sheetClient: sheets_v4.Sheets | null = null;
-let settingsCache: { at: number; settings: AccessPageSetting[] } | null = null;
 
 function getSheets(): sheets_v4.Sheets {
   if (!sheetClient) {
@@ -34,7 +33,7 @@ function parseVisible(value: unknown): boolean {
   return !["false", "no", "0", "hidden"].includes(String(value ?? "true").trim().toLowerCase());
 }
 
-async function ensureSettingsSheet(): Promise<void> {
+async function ensureSettingsSheet(): Promise<unknown[][]> {
   const spreadsheetId = requireSpreadsheetId();
   const sheets = getSheets();
   const metadata = await sheets.spreadsheets.get({
@@ -69,36 +68,32 @@ async function ensureSettingsSheet(): Promise<void> {
       range: SETTINGS_RANGE,
       valueInputOption: "RAW",
       insertDataOption: "INSERT_ROWS",
-      requestBody: { values: missing.map((page) => [page.id, page.label, true]) },
+      requestBody: { values: missing.map((page) => [page.id, page.label, page.defaultVisible ?? true]) },
     });
   }
+  return rows;
 }
 
-export async function listAccessPageSettings(): Promise<AccessPageSetting[]> {
-  if (settingsCache && Date.now() - settingsCache.at < CACHE_TTL_MS) return settingsCache.settings;
-  await ensureSettingsSheet();
-  const response = await getSheets().spreadsheets.values.get({
-    spreadsheetId: requireSpreadsheetId(),
-    range: SETTINGS_RANGE,
-  });
+const settingsReadCache = createReadCache(30_000, async (): Promise<AccessPageSetting[]> => {
+  const rows = await ensureSettingsSheet();
   const visibility = new Map(
-    (response.data.values ?? []).slice(1).map((row) => [String(row[0] ?? "").trim(), parseVisible(row[2])]),
+    rows.slice(1).map((row) => [String(row[0] ?? "").trim(), parseVisible(row[2])]),
   );
-  const settings = ACCESS_PAGES.map((page) => ({
+  return ACCESS_PAGES.map((page) => ({
     id: page.id,
     label: page.label,
-    visible: visibility.get(page.id) ?? true,
+    visible: visibility.get(page.id) ?? page.defaultVisible ?? true,
   }));
-  settingsCache = { at: Date.now(), settings };
-  return settings;
+}, 5_000);
+
+export function listAccessPageSettings(): Promise<AccessPageSetting[]> {
+  return settingsReadCache.get();
 }
 
 export async function updateAccessPageVisibility(pageId: string, visible: boolean): Promise<void> {
-  await ensureSettingsSheet();
+  const rows = await ensureSettingsSheet();
   const spreadsheetId = requireSpreadsheetId();
   const sheets = getSheets();
-  const response = await sheets.spreadsheets.values.get({ spreadsheetId, range: SETTINGS_RANGE });
-  const rows = response.data.values ?? [];
   const rowIndex = rows.findIndex((row, index) => index > 0 && String(row[0] ?? "").trim() === pageId);
   const page = ACCESS_PAGES.find((item) => item.id === pageId);
   if (!page) throw new Error("页面不存在");
@@ -119,5 +114,5 @@ export async function updateAccessPageVisibility(pageId: string, visible: boolea
       requestBody: { values: [[page.id, page.label, visible]] },
     });
   }
-  settingsCache = null;
+  settingsReadCache.invalidate();
 }

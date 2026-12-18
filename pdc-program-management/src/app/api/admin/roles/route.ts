@@ -1,11 +1,11 @@
 import { NextResponse } from "next/server";
 import { setAdministrator } from "@/lib/access-approval";
-import { requireAdministrator } from "@/lib/auth-guard";
+import { requireAdministrationOwner } from "@/lib/auth-guard";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export async function POST(request: Request) {
-  const guard = await requireAdministrator(true);
+  const guard = await requireAdministrationOwner();
   if (!guard.ok) return guard.response;
   let body: { email?: string; enabled?: boolean };
   try { body = await request.json(); } catch {

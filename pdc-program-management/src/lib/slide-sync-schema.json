@@ -1,0 +1,12 @@
+{
+  "spreadsheetId": "1NZ2e0sSca-XwJGWhmbG9jNCIfLUff7RDpbSI5uf5RxM",
+  "table": "slide_targets",
+  "fields": {
+    "binding_id": "Primary key. UUID of this configuration revision.",
+    "project_id": "Stable project ID from Roadmap Onepage. The last appended revision is current.",
+    "presentation_id": "Google Slides presentation ID. Empty when disconnected.",
+    "page_id": "Exact slide object ID within the presentation. Empty when disconnected.",
+    "updated_at": "UTC timestamp when this revision was saved.",
+    "updated_by": "PDC account that configured the destination."
+  }
+}

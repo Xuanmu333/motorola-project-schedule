@@ -1,3 +1,4 @@
+import './lib/pdc-maintenance-env.mjs';
 // 联调验证脚本:检查两个 spreadsheet 可访问性并预览结构
 // 用法: node scripts/check-sheets.mjs
 import { google } from "googleapis";

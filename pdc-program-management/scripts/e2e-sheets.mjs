@@ -1,3 +1,4 @@
+import './lib/pdc-maintenance-env.mjs';
 // 数据层端到端验证:真实读写两个 spreadsheet,测试后自清理
 // 用法: node scripts/e2e-sheets.mjs
 import { google } from "googleapis";
@@ -50,6 +51,7 @@ async function testRoadmap() {
   });
   const rows = cur.data.values ?? [];
   const header = rows[0] ?? [];
+  if (header[0] === 'entry_id') throw new Error('Roadmap has migrated to relational storage. Run the isolated roadmap database tests instead.');
   let row = rows.findIndex((r) => r[0]?.trim() === TEST_PRICE);
   if (row === -1) {
     await sheets.spreadsheets.values.update({

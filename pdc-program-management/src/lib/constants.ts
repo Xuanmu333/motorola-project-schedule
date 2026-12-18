@@ -63,36 +63,38 @@ export function sanitizeSheetTitle(name: string): string {
 
 /** Product Family → 胶囊背景色(附件风格淡色标签,深色文字可读) */
 export const FAMILY_COLORS: Record<string, string> = {
-  Signature: "#E0E0F0", // 淡紫蓝
-  Razr: "#E0E0F0",
-  "Moto Edge": "#E0E0F0",
-  FCNT: "#F0F0E0", // 淡黄
-  "Moto G": "#E0F0F0", // 淡青
-  "Moto E": "#E0F0F0",
-  IoT: "#E0E0E0", // 浅灰
-  Earbuds: "#E0E0E0", // 与 IoT 同色
-  Watch: "#E0E0E0",
-  Tag: "#E0E0E0",
-  Glasses: "#E0E0E0", // 与 IoT 同色
-  Accessories: "#E0E0E0",
-  PIN: "#E0E0E0",
+  Signature: "#D8D3F4", // 紫蓝
+  Razr: "#D8D3F4",
+  "Moto Edge": "#D8D3F4",
+  FCNT: "#F2E4A8", // 暖黄
+  "Moto G": "#C9E9EA", // 青色
+  "Moto E": "#C9E9EA",
+  IoT: "#D9DDE4", // 中性灰
+  Earbuds: "#D9DDE4", // 与 IoT 同色
+  Watch: "#D9DDE4",
+  "Watch/Band": "#D9DDE4",
+  Tag: "#D9DDE4",
+  Glasses: "#D9DDE4", // 与 IoT 同色
+  Accessories: "#D9DDE4",
+  PIN: "#D9DDE4",
 };
 
 /** Product Family → 胶囊内圆点颜色(同色系加深,增加层次) */
 export const FAMILY_DOT_COLORS: Record<string, string> = {
-  Signature: "#9B92C9",
-  Razr: "#9B92C9",
-  "Moto Edge": "#9B92C9",
-  FCNT: "#C9C29A",
-  "Moto G": "#96C9C9",
-  "Moto E": "#96C9C9",
-  IoT: "#9E9EA6",
-  Earbuds: "#9E9EA6", // 与 IoT 同色系
-  Watch: "#9E9EA6",
-  Tag: "#9E9EA6",
-  Glasses: "#9E9EA6", // 与 IoT 同色系
-  Accessories: "#9E9EA6",
-  PIN: "#9E9EA6",
+  Signature: "#6756B3",
+  Razr: "#6756B3",
+  "Moto Edge": "#6756B3",
+  FCNT: "#A77A08",
+  "Moto G": "#167C80",
+  "Moto E": "#167C80",
+  IoT: "#5F6978",
+  Earbuds: "#5F6978", // 与 IoT 同色系
+  Watch: "#5F6978",
+  "Watch/Band": "#5F6978",
+  Tag: "#5F6978",
+  Glasses: "#5F6978", // 与 IoT 同色系
+  Accessories: "#5F6978",
+  PIN: "#5F6978",
 };
 
 /** 可选:完成状态(当前无映射,供后续扩展) */
@@ -138,7 +140,7 @@ export const PRODUCT_FAMILY_OPTIONS = [
   "FCNT",
   "Signature",
   "Razr",
-  "Watch",
+  "Watch/Band",
   "Earbuds",
   "Tag",
   "Glasses",

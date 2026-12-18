@@ -23,13 +23,15 @@ export const NAV_GROUPS: NavGroup[] = [
     columns: 2,
     items: [
       { label: "Roadmap", path: "/roadmap" },
-      { label: "Schedule", path: "/schedule" },
+      { label: "Product Status", path: "/schedule" },
+      { label: "Schedule", path: "/schedule-all" },
       { label: "Resource", path: "/resource" },
       { label: "Prototype", path: "/prototype" },
       { label: "Development", path: "/development" },
+      { label: "Manufacture Issue List", path: "/manufacture-issue-list" },
       { label: "Component", path: "/component" },
-      { label: "Topic Sharing", path: "/topic-sharing" },
-      { label: "Fupan", path: "/fupan" },
+      { label: "NPS & TCRR", path: "/nps-tcrr" },
+      { label: "Tech Exchange", path: "/function/tpm/tech-exchange" },
     ],
   },
   {
@@ -37,6 +39,7 @@ export const NAV_GROUPS: NavGroup[] = [
     label: "Function",
     columns: 2,
     items: [
+      { label: "TPM", path: "/function/tpm" },
       { label: "ME", path: "/function/me" },
       { label: "BB", path: "/function/bb" },
       { label: "RF", path: "/function/rf" },
@@ -50,12 +53,8 @@ export const NAV_GROUPS: NavGroup[] = [
     label: "Toolbox",
     columns: 2,
     items: [
-      { label: "Process", path: "/toolbox/process" },
-      { label: "Template", path: "/toolbox/template" },
-      { label: "Checklist", path: "/toolbox/checklist" },
-      { label: "Guidance", path: "/toolbox/guidance" },
-      { label: "Big Rule", path: "/toolbox/big-rule" },
-      { label: "Others", path: "/toolbox/others" },
+      { label: "Schedule Generator", path: "/toolbox/schedule-generate" },
+      { label: "TPM Tools", path: "/toolbox/automation" },
     ],
   },
 ];
@@ -72,6 +71,7 @@ export interface NavResolution {
  * 匹配规则:pathname 等于子项 path,或以 "path/" 开头(允许未来嵌套内容页)。
  */
 export function resolveNav(pathname: string): NavResolution {
+  if(pathname==="/new-requirement" || pathname==="/weekly-report")return {groupKey:"function",itemPath:"/function/tpm"};
   for (const group of NAV_GROUPS) {
     for (const item of group.items) {
       if (pathname === item.path || pathname.startsWith(`${item.path}/`)) {

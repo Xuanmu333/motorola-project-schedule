@@ -1,4 +1,5 @@
 "use client";
+import type { DesignGroup } from "./project-classifications";
 
 import {
   createContext,
@@ -8,6 +9,7 @@ import {
 } from "react";
 
 export interface FilterOptionSet {
+  designGroups?: DesignGroup[];
   designs: string[];
   families: string[];
   hasUncategorized: boolean;

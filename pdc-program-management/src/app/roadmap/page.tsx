@@ -2,14 +2,17 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
+import { EyeSlash } from "@phosphor-icons/react";
+import ApplePopover from "@/components/ApplePopover";
+import WorkspaceEditActions from "@/components/WorkspaceEditActions";
+import AppleSelect from "@/components/AppleSelect";
+import type { DesignGroup } from "@/lib/project-classifications";
 import type { ProjectMeta, RoadmapData } from "@/lib/sheets";
 import {
   FAMILY_COLORS,
   FAMILY_DOT_COLORS,
   MONTH_NAMES,
   ONEPAGE_FIELDS,
-  DESIGN_TEAM_OPTIONS,
-  PRODUCT_FAMILY_OPTIONS,
   SKU_OPTIONS,
 } from "@/lib/constants";
 import {
@@ -17,6 +20,7 @@ import {
   ALL,
   UNCATEGORIZED,
 } from "@/lib/roadmap-controls";
+import { formatRoadmapCellProjects, parseRoadmapCellProjects, splitRoadmapCellProjects } from "@/lib/roadmap-projects";
 import {
   RoadmapCompareDialog,
   RoadmapExploreDialog,
@@ -83,14 +87,29 @@ function FieldIcon({ name, className }: { name: string; className?: string }) {
 
 /** API 返回:RoadmapData + 对照元数据 + Onepage 筛选选项与项目元数据 */
 type RoadmapResponse = RoadmapData & {
+  pricesVisible: boolean;
   projects?: Record<string, ProjectMeta>;
   onepageProjects?: Record<string, ProjectMeta>;
   filterOptions?: {
+    designGroups?:DesignGroup[];
     designs: string[];
     families: string[];
     hasUncategorized: boolean;
   };
 };
+
+const MAX_PROJECTS_PER_CELL = 2;
+
+function splitCellProjects(value: string): string[] {
+  return splitRoadmapCellProjects(value).slice(0, MAX_PROJECTS_PER_CELL);
+}
+
+function updateCellProject(value: string, index: number, project: string): string {
+  const projects = parseRoadmapCellProjects(value).slice(0, MAX_PROJECTS_PER_CELL);
+  while (projects.length <= index) projects.push({ project: "", cancelled: false });
+  projects[index] = { ...projects[index], project: project.trim() };
+  return formatRoadmapCellProjects(projects.filter((item) => item.project));
+}
 
 
 /**
@@ -125,8 +144,10 @@ export default function RoadmapPage() {
   // 暂存未保存的单元格修改:key = `${price}|${month}`,值 = 用户输入
   const [pendingChanges, setPendingChanges] = useState<Record<string, string>>({});
   const [savingAll, setSavingAll] = useState(false);
+  const tableScrollRef = useRef<HTMLDivElement>(null);
+  const initialScrollDone = useRef(false);
 
-  // 添加行/列输入值
+  // 添加 Price / Year 输入值
   const [addValue, setAddValue] = useState("");
 
   // 项目详情卡片(点击胶囊弹出)
@@ -136,7 +157,18 @@ export default function RoadmapPage() {
   const [editingDetail, setEditingDetail] = useState(false);
   const [detailDraft, setDetailDraft] = useState<Record<string, string>>({});
   const [detailSaving, setDetailSaving] = useState(false);
+  const activeDetails=editingDetail?detailDraft:details;
+  const designGroup=filterOptions.designGroups?.find(g=>g.team===activeDetails["Design Team"]);
+  const assignment=activeDetails["Design Assignment"]??"";
   const [projectMenu, setProjectMenu] = useState<RoadmapContextMenuState | null>(null);
+  const [editingProject, setEditingProject] = useState<{ price: string; month: string; project: string; x: number; y: number } | null>(null);
+  const projectActionAnchor = useRef<HTMLButtonElement | null>(null);
+  const [renameDraft, setRenameDraft] = useState<string | null>(null);
+  const [renameError, setRenameError] = useState("");
+  const [renaming, setRenaming] = useState(false);
+  const [lockedProjectSlots, setLockedProjectSlots] = useState<boolean[]>([]);
+  const [draggedProject, setDraggedProject] = useState<{ price: string; month: string; project: string } | null>(null);
+  const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [compareProject, setCompareProject] = useState<string | null>(null);
   const [exploreOpen, setExploreOpen] = useState(false);
   // 打开时序令牌:防止快速点击多个胶囊时响应乱序覆盖
@@ -181,6 +213,8 @@ export default function RoadmapPage() {
         throw new Error(j.error ?? "保存失败");
       }
       setDetails({ ...detailDraft });
+      const updated={designTeam:detailDraft["Design Team"]??"",productFamily:detailDraft["Product Family"]??"",designAssignment:detailDraft["Design Assignment"]??""};
+      setData(old=>old?{...old,onepageProjects:{...old.onepageProjects,[selected]:{...old.onepageProjects?.[selected],...updated}},projects:{...old.projects,[selected]:{...old.projects?.[selected],...updated}}}:old);
       setEditingDetail(false);
     } catch (e) {
       alert(e instanceof Error ? e.message : "保存失败");
@@ -224,6 +258,17 @@ export default function RoadmapPage() {
   // 去重防御:防止表格数据出现重复 price 导致 React key 冲突
   const prices = [...new Set(data?.prices ?? [])];
 
+  useEffect(() => {
+    if (initialScrollDone.current || months.length === 0) return;
+    const frame = requestAnimationFrame(() => {
+      const container = tableScrollRef.current;
+      if (!container) return;
+      container.scrollLeft = container.scrollWidth - container.clientWidth;
+      initialScrollDone.current = true;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [months.length]);
+
   // 同步 canEdit 到 Context(顶部导航栏显示编辑按钮)
   useEffect(() => {
     setCanEdit(me?.canEdit ?? false);
@@ -240,15 +285,6 @@ export default function RoadmapPage() {
     }
     return groups;
   }, [months]);
-
-  // 每年最后一个月份(用于 Dec 与次年 Jan 之间的分隔线)
-  const lastMonthOfYear = useMemo(() => {
-    const set = new Set<string>();
-    for (const g of monthGroups) {
-      if (g.months.length > 0) set.add(g.months[g.months.length - 1]);
-    }
-    return set;
-  }, [monthGroups]);
 
   // 筛选项:优先用 Onepage 表选项(API 返回),否则回退从对照表计算
   useEffect(() => {
@@ -276,7 +312,7 @@ export default function RoadmapPage() {
   const getMeta = (name: string): ProjectMeta => {
     const op = data?.onepageProjects?.[name];
     if (op && (op.designTeam || op.productFamily)) {
-      return { designTeam: op.designTeam ?? "", productFamily: op.productFamily ?? "" };
+      return op;
     }
     const m = data?.projects?.[name];
     if (!m) return { designTeam: "", productFamily: "" };
@@ -289,18 +325,19 @@ export default function RoadmapPage() {
     const sourceMonths = data?.months ?? [];
     for (const price of sourcePrices) {
       for (const month of sourceMonths) {
-        const project = data?.cells[price]?.[month]?.trim();
-        if (!project) continue;
-        const onepageMeta = data?.onepageProjects?.[project];
-        const referenceMeta = data?.projects?.[project];
-        placements.push({
-          project,
-          price,
-          month,
-          meta: onepageMeta && (onepageMeta.designTeam || onepageMeta.productFamily)
-            ? onepageMeta
-            : referenceMeta ?? { designTeam: "", productFamily: "" },
-        });
+        const projects = splitCellProjects(data?.cells[price]?.[month] ?? "");
+        for (const project of projects) {
+          const onepageMeta = data?.onepageProjects?.[project];
+          const referenceMeta = data?.projects?.[project];
+          placements.push({
+            project,
+            price,
+            month,
+            meta: onepageMeta && (onepageMeta.designTeam || onepageMeta.productFamily)
+              ? onepageMeta
+              : referenceMeta ?? { designTeam: "", productFamily: "" },
+          });
+        }
       }
     }
     return placements;
@@ -309,6 +346,10 @@ export default function RoadmapPage() {
   function openProjectMenu(event: React.MouseEvent<HTMLElement>, project: string) {
     event.preventDefault();
     event.stopPropagation();
+    if (editingMode) {
+      setProjectMenu(null);
+      return;
+    }
     const radius = 70;
     setProjectMenu({
       project,
@@ -321,7 +362,7 @@ export default function RoadmapPage() {
   const matchesFilter = (meta: ProjectMeta): boolean => {
     if (filterDesign !== ALL) {
       const d = meta.designTeam || UNCATEGORIZED;
-      if (d !== filterDesign) return false;
+      if (d !== filterDesign && (!meta.designAssignment||filterDesign!=="assignment:"+meta.designAssignment)) return false;
     }
     if (filterFamily !== ALL) {
       const f = meta.productFamily || UNCATEGORIZED;
@@ -367,7 +408,7 @@ export default function RoadmapPage() {
     await saveCell(price, month, "");
   }
 
-  // ── 暂存式编辑辅助:Enter/Blur 不保存,点 Done 才统一保存 ──
+  // ── 暂存式编辑辅助:Enter/Blur 不保存,点 Save 才统一保存 ──
   const cellKey = (price: string, month: string) => `${price}|${month}`;
   const getPendingValue = (price: string, month: string): string | undefined =>
     pendingChanges[cellKey(price, month)];
@@ -377,6 +418,43 @@ export default function RoadmapPage() {
   /** 暂存一个单元格的修改(onChange 时调用) */
   function stageChange(price: string, month: string, value: string) {
     setPendingChanges((prev) => ({ ...prev, [cellKey(price, month)]: value }));
+  }
+
+  function moveProject(targetPrice: string, targetMonth: string) {
+    if (!draggedProject || !data) return;
+    const { price, month, project } = draggedProject;
+    if (price === targetPrice && month === targetMonth) return;
+    const source = parseRoadmapCellProjects(getPendingValue(price, month) ?? data.cells[price]?.[month]);
+    const target = parseRoadmapCellProjects(getPendingValue(targetPrice, targetMonth) ?? data.cells[targetPrice]?.[targetMonth]);
+    const item = source.find((entry) => entry.project === project);
+    if (!item || target.length >= MAX_PROJECTS_PER_CELL || target.some((entry) => entry.project === project)) return;
+    // Keep the original project name and cancellation state; details remain keyed by that name.
+    stageChange(targetPrice, targetMonth, formatRoadmapCellProjects([...target, item]));
+    stageChange(price, month, formatRoadmapCellProjects(source.filter((entry) => entry !== item)));
+    setEditing(null);
+  }
+
+  function updateProjectStatus(cancelled: boolean) {
+    if (!editingProject || !data) return;
+    const { project } = editingProject;
+    for (const price of data.prices) for (const month of data.months) {
+      const entries = parseRoadmapCellProjects(getPendingValue(price, month) ?? data.cells[price]?.[month]);
+      if (entries.some(entry => entry.project === project)) stageChange(price, month, formatRoadmapCellProjects(entries.map(entry => entry.project === project ? { ...entry, cancelled } : entry)));
+    }
+    setEditingProject(null);
+  }
+
+  async function saveProjectName() {
+    if (!editingProject || renameDraft === null || renaming) return;
+    setRenaming(true); setRenameError("");
+    try {
+      const response = await fetch("/api/roadmap", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "renameProject", oldName: editingProject.project, newName: renameDraft.trim() }) });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error ?? "Rename failed. Retry to resume.");
+      setEditingProject(null); setRenameDraft(null);
+      await reloadData();
+    } catch (error) { setRenameError(error instanceof Error ? error.message : "Rename failed. Retry to resume."); }
+    finally { setRenaming(false); }
   }
   /** 丢弃当前正在编辑单元格的暂存(Escape 时调用) */
   function discardCurrentDraft() {
@@ -388,7 +466,7 @@ export default function RoadmapPage() {
     });
   }
 
-  /** 点 Done:汇总确认后批量保存,然后退出编辑模式 */
+  /** 点 Save:汇总确认后批量保存,然后退出编辑模式 */
   async function handleDone() {
     const entries = Object.entries(pendingChanges).map(([key, value]) => {
       const [price, month] = key.split("|");
@@ -399,7 +477,7 @@ export default function RoadmapPage() {
       return;
     }
     const summary = entries
-      .map((e) => `  ${e.price} @ ${e.month}: "${e.value || "(空)"}"`)
+      .map((e) => `  ${e.price} @ ${e.month}: "${parseRoadmapCellProjects(e.value).map((item) => item.project + (item.cancelled ? " (cancelled)" : "")).join(", ") || "(空)"}"`)
       .join("\n");
     if (!confirm(`确认保存以下 ${entries.length} 处修改?\n${summary}`)) return;
     setSavingAll(true);
@@ -413,6 +491,7 @@ export default function RoadmapPage() {
       }
       setPendingChanges({});
       setEditingMode(false);
+      await reloadData();
     } finally {
       setSavingAll(false);
     }
@@ -425,6 +504,8 @@ export default function RoadmapPage() {
       if (!confirm(`有 ${n} 处未保存的修改,确定丢弃?`)) return;
       setPendingChanges({});
     }
+    if (!editingMode) setProjectMenu(null);
+    setEditingProject(null);
     setEditingMode(!editingMode);
   }
 
@@ -473,13 +554,14 @@ export default function RoadmapPage() {
   }
 
   async function addYear() {
-    const y = addValue.trim();
-    if (!y) return;
+    if (adding !== "year") return;
+    const year = addValue.trim();
+    if (!year) return;
     try {
       const res = await fetch("/api/roadmap", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "addYear", year: y }),
+        body: JSON.stringify({ action: "addYear", year }),
       });
       if (!res.ok) {
         const j = await res.json();
@@ -513,26 +595,35 @@ export default function RoadmapPage() {
   }
 
   return (
-    <div className="flex h-[calc(100vh-72px)] flex-col bg-[#fafafa] px-5 pt-4 pb-4 sm:px-8 lg:px-10">
-      {/* 添加 Price / Year 输入条(编辑模式下由顶部导航触发) */}
+    <div
+      className="workspace-page-frame"
+      onContextMenuCapture={(event) => {
+        if (!editingMode) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setProjectMenu(null);
+      }}
+    >
+      {/* 添加 Price 或 Year */}
       {adding && (
         <div className="mb-4 flex items-center gap-2 rounded-2xl border border-black/[0.05] bg-white/80 p-3 shadow-[0_8px_30px_-12px_rgba(15,23,42,0.12)] backdrop-blur">
           <span className="px-1 text-[13px] text-[#6B7280]">
-            {adding === "price" ? "New Price tier" : "New Year (YYYY)"}:
+            {{ price: "New Price tier", year: "New Year" }[adding]}:
           </span>
           <input
             autoFocus
+            type="text"
             value={addValue}
             onChange={(e) => setAddValue(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter") (adding === "price" ? addPrice : addYear)();
+              if (e.key === "Enter") void (adding === "price" ? addPrice() : addYear());
               if (e.key === "Escape") setAdding(null);
             }}
             className="flex-1 rounded-xl border border-black/[0.08] bg-white px-3 py-1.5 text-sm outline-none focus:border-[#2563EB]/50 focus:ring-[3px] focus:ring-[#2563EB]/10"
-            placeholder={adding === "price" ? "e.g. Bali_19" : "e.g. 2028"}
+            placeholder={adding === "price" ? "e.g. 1999" : "e.g. 2028"}
           />
           <button
-            onClick={adding === "price" ? addPrice : addYear}
+            onClick={() => void (adding === "price" ? addPrice() : addYear())}
             className="rd-ctl rd-ctl-primary"
           >
             Add
@@ -547,7 +638,7 @@ export default function RoadmapPage() {
       )}
 
       {/* ════════ Roadmap 主区 ════════ */}
-      <div className="min-h-0 flex-1 overflow-auto rounded-2xl bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03),0_16px_48px_-20px_rgba(15,23,42,0.10)]">
+      <div ref={tableScrollRef} className="workspace-content-surface overflow-auto">
         {/* 表格显式总宽 = 列宽总和(table-fixed 下需显式宽度,容器横向滚动) */}
         <table
           className="border-separate border-spacing-0 table-fixed text-sm"
@@ -567,7 +658,7 @@ export default function RoadmapPage() {
               <th
                 rowSpan={2}
                 style={{ width: 92 }}
-                className="sticky left-0 top-0 z-30 bg-[#FCFCFD]/95 px-4 py-0 text-left align-middle text-[11px] font-semibold uppercase tracking-[0.1em] text-[#9CA3AF] backdrop-blur"
+                className="sticky left-0 top-0 z-30 border-b-2 border-b-[#D1D9E5] bg-white/95 px-4 py-0 text-left align-middle text-[11px] font-semibold uppercase tracking-[0.1em] text-[#7F8A9D] backdrop-blur"
               >
                 Price
               </th>
@@ -575,7 +666,7 @@ export default function RoadmapPage() {
                 <th
                   key={g.year}
                   colSpan={g.months.length}
-                  className="sticky top-0 z-20 h-9 bg-[#FCFCFD]/95 px-2 text-center align-middle text-[11px] font-semibold uppercase tracking-[0.12em] text-[#9CA3AF] backdrop-blur"
+                  className="sticky top-0 z-20 h-9 bg-white/95 px-2 text-center align-middle text-[11px] font-semibold uppercase tracking-[0.12em] text-[#7F8A9D] backdrop-blur"
                 >
                   {g.year}
                 </th>
@@ -587,11 +678,7 @@ export default function RoadmapPage() {
                 <th
                   key={m}
                   style={{ width: 128 }}
-                  className={`sticky top-9 z-20 h-8 bg-white/95 px-0 text-center align-middle text-[10.5px] font-medium text-[#9CA3AF] backdrop-blur ${
-                    lastMonthOfYear.has(m)
-                      ? "border-r border-[#EEF0F3]"
-                      : ""
-                  }`}
+                  className="sticky top-9 z-20 h-8 border-b-2 border-b-[#D1D9E5] bg-white/95 px-0 text-center align-middle text-[10.5px] font-medium text-[#7F8A9D] backdrop-blur"
                 >
                   {MONTH_NAMES[Number(m.slice(5, 7)) - 1]}
                 </th>
@@ -604,9 +691,9 @@ export default function RoadmapPage() {
                 {/* Price 列(sticky 左) */}
                 <td
                   style={{ width: 92 }}
-                  className="sticky left-0 z-10 bg-[#FCFCFD]/95 px-4 py-[6px] text-left align-middle text-[12.5px] font-semibold tabular-nums tracking-[-0.01em] text-[#374151] backdrop-blur"
+                  className="sticky left-0 z-10 border-b border-[#E4E8EF] bg-[#FCFCFD]/95 px-4 py-[6px] text-left align-middle text-[12.5px] font-semibold tabular-nums tracking-[-0.01em] text-[#374151] backdrop-blur"
                 >
-                  {price}
+                  {data?.pricesVisible ? price : <EyeSlash size={16} role="img" aria-label="Price hidden" className="text-[#778397]" />}
                 </td>
                 {months.map((month) => {
                   const value = data?.cells[price]?.[month] ?? "";
@@ -615,96 +702,117 @@ export default function RoadmapPage() {
                   const isPending = hasPending(price, month);
                   const isEditing =
                     editing?.price === price && editing?.month === month;
-                  const meta = displayValue ? getMeta(displayValue) : null;
-                  const visible = meta ? matchesFilter(meta) : true;
-                  const dotColor = meta
-                    ? FAMILY_DOT_COLORS[meta.productFamily]
-                    : undefined;
-                  const bgColor = meta
-                    ? FAMILY_COLORS[meta.productFamily]
-                    : undefined;
+                  const cellProjects = parseRoadmapCellProjects(displayValue).slice(0, MAX_PROJECTS_PER_CELL);
+                  const visibleProjects = cellProjects.filter(({ project }) => matchesFilter(getMeta(project)));
                   return (
                     <td
                       key={month}
                       style={{ width: 128 }}
-                      className={`relative border-l border-[#F7F8FA] px-1 py-[6px] text-center align-middle ${
+                      className={`relative border-b border-l border-b-[#E4E8EF] border-l-[#EEF1F5] px-1 py-[6px] text-center align-middle ${dropTarget === cellKey(price, month) ? "bg-blue-50 ring-2 ring-inset ring-blue-300" : ""} ${
                         canEdit && editingMode ? "cursor-cell" : ""
                       }`}
+                      onDragOver={(event) => {
+                        if (!editingMode || !draggedProject) return;
+                        event.preventDefault();
+                        setDropTarget(cellKey(price, month));
+                      }}
+                      onDragLeave={() => setDropTarget(null)}
+                      onDrop={(event) => {
+                        event.preventDefault();
+                        moveProject(price, month);
+                        setDropTarget(null);
+                        setDraggedProject(null);
+                      }}
                       onClick={() => {
                         if (!canEdit || !editingMode) return;
                         setEditing({ price, month });
+                        const knownProjects = new Set(Object.values(data?.cells ?? {}).flatMap(row => Object.values(row).flatMap(splitRoadmapCellProjects)));
+                        setLockedProjectSlots(parseRoadmapCellProjects(displayValue).map(entry => knownProjects.has(entry.project)));
                         // 进入编辑时,优先用暂存值,没有再读原值
                         setDraft(getPendingValue(price, month) ?? value);
                       }}
                     >
                       {isEditing ? (
-                        <input
-                          autoFocus
-                          value={draft}
-                          disabled={saving}
-                          onChange={(e) => {
-                            const v = e.target.value;
-                            setDraft(v);
-                            stageChange(price, month, v);
+                        <div
+                          className="flex flex-col gap-1"
+                          onClick={(event) => event.stopPropagation()}
+                          onBlur={(event) => {
+                            if (!event.currentTarget.contains(event.relatedTarget)) setEditing(null);
                           }}
-                          onKeyDown={(e) => {
-                            // Enter: 关闭输入框(保留暂存),不再触发保存
-                            if (e.key === "Enter") setEditing(null);
-                            // Escape: 关闭并丢弃这个 cell 的暂存
-                            if (e.key === "Escape") {
-                              discardCurrentDraft();
-                              setEditing(null);
-                            }
-                          }}
-                          onBlur={() => setEditing(null)}
-                          className="w-28 rounded-lg border border-[#2563EB]/50 bg-white px-2 py-1 text-center text-[12px] shadow-[0_0_0_3px_rgba(37,99,235,0.10)] outline-none"
-                        />
+                        >
+                          {Array.from({ length: MAX_PROJECTS_PER_CELL }, (_, index) => (
+                            <input
+                              key={index}
+                              autoFocus={index === 0}
+                              value={parseRoadmapCellProjects(draft)[index]?.project ?? ""}
+                              disabled={saving}
+                              readOnly={lockedProjectSlots[index] ?? false}
+                              aria-label={`Project ${index + 1}; use the project Edit action to rename saved projects`}
+                              placeholder={index === 0 ? "Project 1" : "Project 2"}
+                              onChange={(event) => {
+                                const next = updateCellProject(draft, index, event.target.value);
+                                setDraft(next);
+                                stageChange(price, month, next);
+                              }}
+                              onKeyDown={(event) => {
+                                if (event.key === "Enter") setEditing(null);
+                                if (event.key === "Escape") {
+                                  discardCurrentDraft();
+                                  setEditing(null);
+                                }
+                              }}
+                              className="w-28 rounded-lg border border-[#2563EB]/45 bg-white px-2 py-1 text-center text-[11px] shadow-[0_0_0_3px_rgba(37,99,235,0.08)] outline-none placeholder:text-[#A3ADBC]"
+                            />
+                          ))}
+                        </div>
                       ) : (
-                        <div className="group/cell relative flex items-center justify-center">
-                          {displayValue ? (
-                            visible ? (
-                              <span
-                                className="rd-pill cursor-pointer"
-                                style={bgColor ? { backgroundColor: bgColor } : undefined}
-                                onContextMenu={(event) => openProjectMenu(event, displayValue)}
+                        <div className="group/cell relative flex min-h-7 flex-col items-center justify-center gap-1">
+                          {visibleProjects.length > 0 ? visibleProjects.map(({ project, cancelled }) => {
+                            const meta = getMeta(project);
+                            const dotColor = FAMILY_DOT_COLORS[meta.productFamily] ?? "#7B8797";
+                            const bgColor = FAMILY_COLORS[meta.productFamily] ?? "#EEF1F5";
+                            return (
+                              <button
+                                type="button"
+                                key={project}
+                                draggable={canEdit && editingMode}
+                                onDragStart={(event) => {
+                                  if (!editingMode) return;
+                                  event.dataTransfer.effectAllowed = "move";
+                                  event.dataTransfer.setData("text/plain", project);
+                                  setDraggedProject({ price, month, project });
+                                  setEditingProject(null);
+                                }}
+                                onDragEnd={() => { setDraggedProject(null); setDropTarget(null); }}
+                                className={`rd-pill cursor-pointer ${cancelled ? "opacity-50 line-through" : ""}`}
+                                style={{ backgroundColor: bgColor }}
+                                onContextMenu={(event) => openProjectMenu(event, project)}
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  // 编辑模式:点击进单元格编辑;只读模式:点击打开详情卡片
-                                  if (canEdit && editingMode) return;
-                                  openDetail(displayValue);
+                                  if (canEdit && editingMode) {
+                                    setEditing(null);
+                                    projectActionAnchor.current = e.currentTarget;
+                                    setRenameDraft(null); setRenameError("");
+                                    setEditingProject({ price, month, project, x: e.clientX, y: e.clientY });
+                                    return;
+                                  }
+                                  openDetail(project);
                                 }}
                               >
                                 <span
-                                  className={dotColor ? "rd-dot" : "rd-pill-dot-empty"}
-                                  style={
-                                    dotColor ? { backgroundColor: dotColor } : undefined
-                                  }
+                                  className="rd-dot"
+                                  style={{ backgroundColor: dotColor }}
                                 />
-                                <span className="truncate">{displayValue}</span>
-                              </span>
-                            ) : (
-                              <span className="text-[#E5E7EB]">·</span>
-                            )
-                          ) : null}
+                                <span className="truncate">{project}</span>
+                              </button>
+                            );
+                          }) : cellProjects.length > 0 ? <span className="text-[#D7DCE4]">·</span> : null}
                           {/* 暂存未保存标识(右上角小黄点) */}
                           {isPending && !isEditing && (
                             <span
                               className="pointer-events-none absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-amber-500 ring-1 ring-white"
-                              title="有未保存的修改,点击 Done 统一保存"
+                              title="有未保存的修改,点击 Save 统一保存"
                             />
-                          )}
-                          {canEdit && editingMode && value && visible && (
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                // 编辑模式下:X 改为暂存空值(不立即保存),点 Done 时统一写
-                                stageChange(price, month, "");
-                              }}
-                              title="删除此格数据(暂存,点 Done 时生效)"
-                              className="absolute -right-1 top-1/2 hidden h-4 w-4 -translate-y-1/2 items-center justify-center rounded-full bg-[#EF4444] text-[10px] leading-none text-white shadow-sm group-hover/cell:flex"
-                            >
-                              ×
-                            </button>
                           )}
                         </div>
                       )}
@@ -735,121 +843,60 @@ export default function RoadmapPage() {
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
           <span className="flex items-center gap-1.5 text-[11px] text-[#6B7280]">
-            <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: "#E0E0F0", border: "1px solid #C9C4EA" }} />
+            <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: "#D8D3F4", border: "1px solid #6756B3" }} />
             Signature / Razr / Moto Edge
           </span>
           <span className="flex items-center gap-1.5 text-[11px] text-[#6B7280]">
-            <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: "#E0F0F0", border: "1px solid #C2E2E2" }} />
+            <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: "#C9E9EA", border: "1px solid #167C80" }} />
             Moto G / Moto E
           </span>
           <span className="flex items-center gap-1.5 text-[11px] text-[#6B7280]">
-            <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: "#F0F0E0", border: "1px solid #DCDCC0" }} />
+            <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: "#F2E4A8", border: "1px solid #A77A08" }} />
             FCNT
           </span>
           <span className="flex items-center gap-1.5 text-[11px] text-[#6B7280]">
-            <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: "#E0E0E0", border: "1px solid #C8C8CC" }} />
+            <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: "#D9DDE4", border: "1px solid #5F6978" }} />
             IoT
           </span>
           <span className="flex items-center gap-1.5 text-[11px] text-[#6B7280]">
-            <span className="h-2.5 w-2.5 rounded-full border border-[#CBD5E1] bg-white" />
+            <span className="h-2.5 w-2.5 rounded-full border border-[#7B8797] bg-[#EEF1F5]" />
             uncategorized
           </span>
         </div>
         {canEdit && editingMode && (
           <span className="text-[11px] text-[#9CA3AF]">
-            编辑模式:点击单元格录入项目名,Enter 保存;悬停数据可点击 × 删除
+            编辑模式:拖动项目到其他格；点击项目可删除或标记取消；点击 Save 后统一保存
           </span>
         )}
       </div>
 
-      {/* 右下角悬浮按钮组 */}
-      {canEdit && (
-        <div className="fixed bottom-7 right-7 z-50 flex items-center gap-2">
-          {/* 暂存计数(只在有未保存修改时显示) */}
-          {editingMode && Object.keys(pendingChanges).length > 0 && (
-            <span
-              className="flex h-9 items-center rounded-full bg-amber-100 px-3 text-[12px] font-semibold text-amber-800 shadow-[0_8px_24px_-8px_rgba(217,119,6,0.45)]"
-              title="未保存的暂存修改,点 Done 一次性写入 Sheets"
-            >
-              {Object.keys(pendingChanges).length} 处未保存
-            </span>
-          )}
-          {editingMode && Object.keys(pendingChanges).length > 0 && (
-            <button
-              onClick={() => {
-                if (confirm(`丢弃 ${Object.keys(pendingChanges).length} 处未保存的修改?`)) {
-                  setPendingChanges({});
-                }
-              }}
-              className="flex h-9 items-center rounded-full bg-white px-3 text-[12px] font-semibold text-[#6B7280] shadow-[0_8px_24px_-8px_rgba(15,23,42,0.18)] transition-colors hover:bg-black/5"
-              title="丢弃所有暂存修改"
-            >
-              取消
+      {canEdit && <WorkspaceEditActions editing={editingMode} busy={savingAll} count={Object.keys(pendingChanges).length}
+        pendingLabel={Object.keys(pendingChanges).length+" 处未保存"} discardLabel="取消"
+        onPrimary={()=>editingMode?void handleDone():setEditingMode(true)}
+        onDiscard={()=>{if(confirm(`丢弃 ${Object.keys(pendingChanges).length} 处未保存的修改?`))setPendingChanges({});}}
+        actions={[{label:"+ Add Price",run:()=>{setAdding("price");setAddValue("");}},{label:"+ Add Year",run:()=>{setAdding("year");setAddValue("");}}]}/>}
+
+      {editingProject && (
+        <ApplePopover open anchorRef={projectActionAnchor} onClose={() => { if (!renaming) setEditingProject(null); }} role={renameDraft === null ? "menu" : "dialog"} ariaLabel={`${editingProject.project} actions`} width={renameDraft === null ? 240 : 320} estimatedHeight={240}>
+          {renameDraft === null ? <div className="p-1.5 text-xs">
+            <button type="button" role="menuitem" className="block w-full rounded-xl px-3 py-2 text-left hover:bg-slate-100" onClick={() => updateProjectStatus(!parseRoadmapCellProjects(getPendingValue(editingProject.price, editingProject.month) ?? data?.cells[editingProject.price]?.[editingProject.month]).find((entry) => entry.project === editingProject.project)?.cancelled)}>
+              {parseRoadmapCellProjects(getPendingValue(editingProject.price, editingProject.month) ?? data?.cells[editingProject.price]?.[editingProject.month]).find((entry) => entry.project === editingProject.project)?.cancelled ? "Restore project" : "Mark cancelled"}
             </button>
-          )}
-          {editingMode && (
-            <>
-              <button
-                onClick={() => {
-                  setAdding("price");
-                  setAddValue("");
-                }}
-                className="flex h-12 items-center rounded-full bg-white px-5 text-[13.5px] font-semibold text-[#0B1220] shadow-[0_12px_30px_-8px_rgba(15,23,42,0.25)] transition-all duration-200 hover:-translate-y-0.5"
-              >
-                + Add Price
-              </button>
-              <button
-                onClick={() => {
-                  setAdding("year");
-                  setAddValue("");
-                }}
-                className="flex h-12 items-center rounded-full bg-white px-5 text-[13.5px] font-semibold text-[#0B1220] shadow-[0_12px_30px_-8px_rgba(15,23,42,0.25)] transition-all duration-200 hover:-translate-y-0.5"
-              >
-                + Add Year
-              </button>
-            </>
-          )}
-          <button
-            onClick={() => {
-              if (editingMode) {
-                // Done: 有暂存则批量保存后退出,无暂存直接退出
-                void handleDone();
-              } else {
-                setEditingMode(true);
-              }
-            }}
-            disabled={savingAll}
-            title={editingMode ? "完成编辑(批量保存所有暂存修改)" : "进入编辑模式"}
-            className={`flex h-12 items-center gap-2 rounded-full px-6 text-[14px] font-semibold text-white shadow-[0_12px_30px_-8px_rgba(15,23,42,0.35)] transition-all duration-200 hover:-translate-y-0.5 disabled:opacity-60 ${
-              editingMode
-                ? "bg-[#0B1220] hover:bg-[#1F2937]"
-                : "bg-[#2563EB] hover:bg-[#1d4ed8]"
-            }`}
-          >
-            <svg
-              width="15"
-              height="15"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              {editingMode ? (
-                <path d="M5 13l4 4L19 7" />
-              ) : (
-                <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
-              )}
-            </svg>
-            {editingMode
-              ? (Object.keys(pendingChanges).length > 0
-                  ? `Done (${Object.keys(pendingChanges).length})`
-                  : "Done")
-              : "Edit"}
-          </button>
-        </div>
+            <button type="button" role="menuitem" disabled={Object.keys(pendingChanges).length > 0} className="block w-full rounded-xl px-3 py-2 text-left hover:bg-slate-100 disabled:opacity-40" onClick={() => setRenameDraft(editingProject.project)}>
+              Edit project
+            </button>
+            {Object.keys(pendingChanges).length > 0 && <p className="px-3 py-2 text-[#8492A8]">Save pending Roadmap changes before renaming.</p>}
+          </div> : <form className="space-y-3 p-4 text-sm" onSubmit={event => { event.preventDefault(); void saveProjectName(); }}>
+            <label htmlFor="roadmap-project-name" className="block font-semibold text-[#172033]">Project name</label>
+            <input id="roadmap-project-name" autoFocus maxLength={200} disabled={renaming} value={renameDraft} onChange={event => setRenameDraft(event.target.value)} className="w-full rounded-xl border border-[#E5E8EF] bg-[#F8FAFC] px-3 py-2 outline-none focus:border-[#2563EB] focus:ring-2 focus:ring-blue-100" />
+            <p className="text-xs leading-relaxed text-[#8492A8]">Updates linked project names across PDC. Existing schedules and reports are kept.</p>
+            {renameError && <p role="alert" className="text-xs text-red-600">{renameError}</p>}
+            <div className="flex justify-end gap-2">
+              <button type="button" disabled={renaming} onClick={() => setEditingProject(null)} className="rounded-xl bg-[#F1F3F7] px-3 py-2 disabled:opacity-50">Cancel</button>
+              <button type="submit" disabled={renaming || !renameDraft.trim()} className="rounded-xl bg-[#0B1220] px-4 py-2 text-white disabled:opacity-50">{renaming ? "Saving…" : "Save"}</button>
+            </div>
+          </form>}
+        </ApplePopover>
       )}
 
       {projectMenu && (
@@ -878,6 +925,7 @@ export default function RoadmapPage() {
         {exploreOpen && (
           <RoadmapExploreDialog
             placements={roadmapPlacements}
+            pricesVisible={data?.pricesVisible === true}
             onClose={() => setExploreOpen(false)}
           />
         )}
@@ -949,14 +997,14 @@ export default function RoadmapPage() {
                           </div>
                           {editingDetail ? (
                             <div className="mt-2.5 flex flex-wrap justify-center gap-1.5">
-                              {DESIGN_TEAM_OPTIONS.map((o) => {
+                              {filterOptions.designs.map((o) => {
                                 const active = detailDraft["Design Team"] === o;
                                 return (
                                   <button
                                     key={o}
                                     type="button"
                                     onClick={() =>
-                                      setDetailDraft((d) => ({ ...d, "Design Team": o }))
+                                      setDetailDraft((d) => d["Design Team"]===o?d:{ ...d, "Design Team": o,"Design Assignment":"" })
                                     }
                                     className={`rounded-full px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
                                       active
@@ -974,6 +1022,13 @@ export default function RoadmapPage() {
                               {details["Design Team"] || "—"}
                             </p>
                           )}
+                          {designGroup&&(editingDetail||assignment)&&<div className="mt-3 border-t border-black/[0.05] pt-2">
+                            <p className="mb-1 text-center text-[11px] font-medium text-slate-500">{designGroup.label}{editingDetail?" (optional)":""}</p>
+                            {editingDetail?<AppleSelect ariaLabel={designGroup.label} value={assignment} disabled={!designGroup.options.length}
+                              options={[{value:"",label:"None"},...designGroup.options]}
+                              onChange={value=>setDetailDraft(d=>({...d,"Design Assignment":value}))}/>:
+                              <p className="text-center text-sm">{designGroup.options.find(o=>o.value===assignment)?.label??"—"}</p>}
+                          </div>}
                         </div>
                         {/* Product Family 单选 */}
                         <div className="rounded-2xl border border-black/[0.05] bg-[#FAFAFB] p-3.5">
@@ -983,7 +1038,7 @@ export default function RoadmapPage() {
                           </div>
                           {editingDetail ? (
                             <div className="mt-2.5 flex flex-wrap justify-center gap-1.5">
-                              {PRODUCT_FAMILY_OPTIONS.map((o) => {
+                              {filterOptions.families.map((o) => {
                                 const active = detailDraft["Product Family"] === o;
                                 return (
                                   <button

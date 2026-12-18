@@ -1,17 +1,23 @@
 import { google, type sheets_v4 } from "googleapis";
 import {
-  DESIGN_TEAM_OPTIONS,
   MONTH_NAMES,
   PHASES,
-  PRODUCT_FAMILY_OPTIONS,
   sanitizeSheetTitle,
   type Dimension,
 } from "@/lib/constants";
 import {
   SCHEDULE_TABLES,
+  existingHardwareHeader,
   type ScheduleSheetName,
   type ScheduleTablesData,
+  type StatusHistorySheet,
 } from "@/lib/schedule-dashboard";
+import { createReadCache } from "@/lib/read-cache";
+import { issueTableHeader } from "@/lib/issue-table-header";
+import { cachedRoadmapDatabase, readRoadmapDatabase, writeRoadmapDatabase } from "./roadmap-database-store";
+import { onepageDatabaseRows, roadmapDatabaseView } from "./roadmap-database-model";
+import { readClassifications, readDesignOptions } from "./project-classification-store";
+import { ClassificationError, classifyProject, designGroups, findClassification, isDesignOption, type Classification, type DesignGroup } from "./project-classifications";
 
 /** 读写权限(服务账号密钥 + 表格共享) */
 const SCOPES = ["https://www.googleapis.com/auth/spreadsheets"];
@@ -19,7 +25,7 @@ const SCOPES = ["https://www.googleapis.com/auth/spreadsheets"];
 export interface RoadmapData {
   prices: string[]; // 纵向 Price 列表
   months: string[]; // 横向 Year-Month 列表
-  cells: Record<string, Record<string, string>>; // cells[price][month] = 项目名
+  cells: Record<string, Record<string, string>>; // cells[price][month] = 一个或多个项目名(每行一个)
 }
 
 export interface ScheduleData {
@@ -62,6 +68,18 @@ async function getSheetId(spreadsheetId: string, title: string): Promise<number 
   return sheet?.properties?.sheetId ?? null;
 }
 
+async function getSheetColumnCount(spreadsheetId: string, title: string): Promise<number | null> {
+  const sheets = getSheets();
+  const meta = await sheets.spreadsheets.get({
+    spreadsheetId,
+    fields: "sheets.properties(sheetId,title,gridProperties.columnCount)",
+  });
+  const sheet = meta.data.sheets?.find(
+    (item) => item.properties?.title?.toLowerCase() === title.toLowerCase(),
+  );
+  return sheet?.properties?.gridProperties?.columnCount ?? null;
+}
+
 async function ensureSheet(spreadsheetId: string, title: string): Promise<void> {
   const sheets = getSheets();
   const exists = await getSheetId(spreadsheetId, title);
@@ -77,18 +95,16 @@ async function ensureSheet(spreadsheetId: string, title: string): Promise<void> 
 /* ============================ Roadmap ============================ */
 
 /** 读取 Roadmap:行1=年份(合并),行2=英文月份,行3+=数据;months 为 "YYYY-MM" 内部 key */
-export async function readRoadmap(
-  spreadsheetId: string = requireRoadmapId(),
-  sheetTitle = "Roadmap",
-): Promise<RoadmapData> {
+async function loadRoadmap(spreadsheetId: string, sheetTitle: string): Promise<RoadmapData> {
   const sheets = getSheets();
-  const exists = await getSheetId(spreadsheetId, sheetTitle);
-  if (exists === null) {
+  const snapshot = await cachedRoadmapDatabase(sheets, spreadsheetId, sheetTitle);
+  if (snapshot.data) return roadmapDatabaseView(snapshot.data);
+  if (!snapshot.exists) {
     return { prices: [], months: [], cells: {} }; // 工作表尚未创建
   }
   const res = await sheets.spreadsheets.values.get({
     spreadsheetId,
-    range: `${sheetTitle}!A1:ZZ500`,
+    range: `${sheetTitle}!A:ZZ`,
     valueRenderOption: "UNFORMATTED_VALUE",
   });
   const rows = res.data.values ?? [];
@@ -124,6 +140,22 @@ export async function readRoadmap(
   }
   const prices = rows.slice(2).map((r) => String(r[0] ?? "").trim()).filter(Boolean);
   return { prices, months, cells };
+}
+
+const roadmapReadCaches = new Map<string, ReturnType<typeof createReadCache<RoadmapData>>>();
+
+function roadmapCache(spreadsheetId: string, sheetTitle: string) {
+  const key = `${spreadsheetId}\u0000${sheetTitle}`;
+  let cache = roadmapReadCaches.get(key);
+  if (!cache) {
+    cache = createReadCache(30_000, () => loadRoadmap(spreadsheetId, sheetTitle), 5_000);
+    roadmapReadCaches.set(key, cache);
+  }
+  return cache;
+}
+
+export function readRoadmap(spreadsheetId: string = requireRoadmapId(), sheetTitle = "Roadmap"): Promise<RoadmapData> {
+  return roadmapCache(spreadsheetId, sheetTitle).get();
 }
 
 /** 在 Roadmap 中定位 price 行号与 year+month 列号;不存在则自动追加行/列 */
@@ -261,6 +293,11 @@ export async function setRoadmapCell(
   sheetTitle = "Roadmap",
 ): Promise<void> {
   const sheets = getSheets();
+  if (await writeRoadmapDatabase(sheets, spreadsheetId, sheetTitle, { action: 'setCell', price, month, value })) {
+    roadmapCache(spreadsheetId, sheetTitle).invalidate();
+    onepageReadCache.invalidate();
+    return;
+  }
   await ensureSheet(spreadsheetId, sheetTitle);
   const { row, col } = await locateRoadmapCell(spreadsheetId, sheetTitle, price, month);
   const cell = `${sheetTitle}!${colToLetters(col)}${row}`;
@@ -270,6 +307,7 @@ export async function setRoadmapCell(
     valueInputOption: "USER_ENTERED",
     requestBody: { values: [[value]] },
   });
+  roadmapCache(spreadsheetId, sheetTitle).invalidate();
 }
 
 /* ============================ Roadmap 增行/增列 ============================ */
@@ -281,6 +319,10 @@ export async function addRoadmapPrice(
   sheetTitle = "Roadmap",
 ): Promise<void> {
   const sheets = getSheets();
+  if (await writeRoadmapDatabase(sheets, spreadsheetId, sheetTitle, { action: 'addPrice', price })) {
+    roadmapCache(spreadsheetId, sheetTitle).invalidate();
+    return;
+  }
   const name = price.trim();
   if (!name) throw new Error("Price 不能为空");
 
@@ -337,6 +379,7 @@ export async function addRoadmapPrice(
     valueInputOption: "USER_ENTERED",
     requestBody: { values: [[name]] },
   });
+  roadmapCache(spreadsheetId, sheetTitle).invalidate();
 }
 
 /** 新增年份:在表头末尾追加 12 列(年份合并单元格 + Jan..Dec 月份行) */
@@ -346,6 +389,10 @@ export async function addRoadmapYear(
   sheetTitle = "Roadmap",
 ): Promise<void> {
   const sheets = getSheets();
+  if (await writeRoadmapDatabase(sheets, spreadsheetId, sheetTitle, { action: 'addYear', year })) {
+    roadmapCache(spreadsheetId, sheetTitle).invalidate();
+    return;
+  }
   const y = year.trim();
   if (!/^\d{4}$/.test(y)) throw new Error("年份格式应为 YYYY");
 
@@ -417,6 +464,196 @@ export async function addRoadmapYear(
       ],
     },
   });
+  roadmapCache(spreadsheetId, sheetTitle).invalidate();
+}
+
+async function roadmapHeaderLayout(
+  spreadsheetId: string,
+  sheetTitle: string,
+): Promise<{ months: string[]; columns: number[] }> {
+  const sheets = getSheets();
+  const res = await sheets.spreadsheets.values.get({
+    spreadsheetId,
+    range: `${sheetTitle}!A1:ZZ2`,
+    valueRenderOption: "UNFORMATTED_VALUE",
+  });
+  const rows = res.data.values ?? [];
+  const yearRow = rows[0] ?? [];
+  const monthRow = rows[1] ?? [];
+  const maxCols = Math.max(yearRow.length, monthRow.length);
+  const months: string[] = [];
+  const columns: number[] = [];
+  let year = "";
+  for (let column = 1; column < maxCols; column += 1) {
+    const rawYear = String(yearRow[column] ?? "").trim();
+    if (rawYear) year = rawYear;
+    const monthName = String(monthRow[column] ?? "").trim();
+    const monthIndex = MONTH_NAMES.indexOf(monthName as (typeof MONTH_NAMES)[number]);
+    if (!year || monthIndex < 0) continue;
+    months.push(`${year}-${String(monthIndex + 1).padStart(2, "0")}`);
+    columns.push(column);
+  }
+  return { months, columns };
+}
+
+async function rewriteRoadmapHeaders(
+  spreadsheetId: string,
+  sheetId: number,
+  sheetTitle: string,
+  months: string[],
+): Promise<void> {
+  const sheets = getSheets();
+  if (months.length === 0) return;
+  const endColumnIndex = 1 + months.length;
+  await sheets.spreadsheets.values.update({
+    spreadsheetId,
+    range: `${sheetTitle}!B1:${colToLetters(endColumnIndex)}2`,
+    valueInputOption: "USER_ENTERED",
+    requestBody: {
+      values: [
+        months.map((month) => month.slice(0, 4)),
+        months.map((month) => MONTH_NAMES[Number(month.slice(5, 7)) - 1]),
+      ],
+    },
+  });
+  const requests: sheets_v4.Schema$Request[] = [];
+  let start = 0;
+  while (start < months.length) {
+    let end = start + 1;
+    while (end < months.length && months[end].slice(0, 4) === months[start].slice(0, 4)) end += 1;
+    if (end - start > 1) {
+      requests.push({
+        mergeCells: {
+          range: {
+            sheetId,
+            startRowIndex: 0,
+            endRowIndex: 1,
+            startColumnIndex: 1 + start,
+            endColumnIndex: 1 + end,
+          },
+          mergeType: "MERGE_ALL",
+        },
+      });
+    }
+    start = end;
+  }
+  if (requests.length > 0) {
+    await sheets.spreadsheets.batchUpdate({ spreadsheetId, requestBody: { requests } });
+  }
+}
+
+function validateRoadmapMonth(month: string): string {
+  const value = month.trim();
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(value)) throw new Error("月份格式应为 YYYY-MM");
+  return value;
+}
+
+/** 新增单个月份列，并按年月顺序插入。 */
+export async function addRoadmapMonth(
+  month: string,
+  spreadsheetId: string = requireRoadmapId(),
+  sheetTitle = "Roadmap",
+): Promise<void> {
+  const value = validateRoadmapMonth(month);
+  const sheets = getSheets();
+  if (await writeRoadmapDatabase(sheets, spreadsheetId, sheetTitle, { action: 'addMonth', month })) {
+    roadmapCache(spreadsheetId, sheetTitle).invalidate();
+    return;
+  }
+  const sheetId = await getSheetId(spreadsheetId, sheetTitle);
+  if (sheetId === null) throw new Error(`工作表不存在: ${sheetTitle}`);
+  const layout = await roadmapHeaderLayout(spreadsheetId, sheetTitle);
+  if (layout.months.includes(value)) throw new Error(`月份 ${value} 已存在`);
+
+  const position = layout.months.findIndex((item) => item.localeCompare(value) > 0);
+  const insertPosition = position < 0 ? layout.months.length : position;
+  const insertColumn = position < 0
+    ? (layout.columns.at(-1) ?? 0) + 1
+    : layout.columns[position];
+  const headerEnd = (layout.columns.at(-1) ?? 0) + 1;
+  const columnCount = await getSheetColumnCount(spreadsheetId, sheetTitle);
+  if (columnCount === null) throw new Error(`无法读取工作表列数: ${sheetTitle}`);
+  const structureRequests: sheets_v4.Schema$Request[] = [];
+  if (headerEnd > 1) {
+    structureRequests.push({ unmergeCells: { range: { sheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 1, endColumnIndex: headerEnd } } });
+  }
+  if (insertColumn >= columnCount) {
+    structureRequests.push({
+      updateSheetProperties: {
+        properties: { sheetId, gridProperties: { columnCount: insertColumn + 1 } },
+        fields: "gridProperties.columnCount",
+      },
+    });
+  } else {
+    structureRequests.push({ insertDimension: { range: { sheetId, dimension: "COLUMNS", startIndex: insertColumn, endIndex: insertColumn + 1 }, inheritFromBefore: false } });
+  }
+  await sheets.spreadsheets.batchUpdate({ spreadsheetId, requestBody: { requests: structureRequests } });
+  const nextMonths = [...layout.months];
+  nextMonths.splice(insertPosition, 0, value);
+  await rewriteRoadmapHeaders(spreadsheetId, sheetId, sheetTitle, nextMonths);
+  roadmapCache(spreadsheetId, sheetTitle).invalidate();
+}
+
+/** 删除单个月份列。 */
+export async function deleteRoadmapMonth(
+  month: string,
+  spreadsheetId: string = requireRoadmapId(),
+  sheetTitle = "Roadmap",
+): Promise<void> {
+  const value = validateRoadmapMonth(month);
+  const sheets = getSheets();
+  if (await writeRoadmapDatabase(sheets, spreadsheetId, sheetTitle, { action: 'deleteMonth', month })) {
+    roadmapCache(spreadsheetId, sheetTitle).invalidate();
+    return;
+  }
+  const sheetId = await getSheetId(spreadsheetId, sheetTitle);
+  if (sheetId === null) throw new Error(`工作表不存在: ${sheetTitle}`);
+  const layout = await roadmapHeaderLayout(spreadsheetId, sheetTitle);
+  const position = layout.months.indexOf(value);
+  if (position < 0) throw new Error(`月份 ${value} 不存在`);
+  const headerEnd = (layout.columns.at(-1) ?? 0) + 1;
+  await sheets.spreadsheets.batchUpdate({
+    spreadsheetId,
+    requestBody: { requests: [
+      { unmergeCells: { range: { sheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 1, endColumnIndex: headerEnd } } },
+      { deleteDimension: { range: { sheetId, dimension: "COLUMNS", startIndex: layout.columns[position], endIndex: layout.columns[position] + 1 } } },
+    ] },
+  });
+  const nextMonths = layout.months.filter((item) => item !== value);
+  await rewriteRoadmapHeaders(spreadsheetId, sheetId, sheetTitle, nextMonths);
+  roadmapCache(spreadsheetId, sheetTitle).invalidate();
+}
+
+/** 删除一个年份及其全部月份列。 */
+export async function deleteRoadmapYear(
+  year: string,
+  spreadsheetId: string = requireRoadmapId(),
+  sheetTitle = "Roadmap",
+): Promise<void> {
+  const value = year.trim();
+  if (!/^\d{4}$/.test(value)) throw new Error("年份格式应为 YYYY");
+  const sheets = getSheets();
+  if (await writeRoadmapDatabase(sheets, spreadsheetId, sheetTitle, { action: 'deleteYear', year })) {
+    roadmapCache(spreadsheetId, sheetTitle).invalidate();
+    return;
+  }
+  const sheetId = await getSheetId(spreadsheetId, sheetTitle);
+  if (sheetId === null) throw new Error(`工作表不存在: ${sheetTitle}`);
+  const layout = await roadmapHeaderLayout(spreadsheetId, sheetTitle);
+  const positions = layout.months.map((month, index) => month.startsWith(`${value}-`) ? index : -1).filter((index) => index >= 0);
+  if (positions.length === 0) throw new Error(`年份 ${value} 不存在`);
+  const first = positions[0];
+  const last = positions[positions.length - 1];
+  const headerEnd = (layout.columns.at(-1) ?? 0) + 1;
+  await sheets.spreadsheets.batchUpdate({
+    spreadsheetId,
+    requestBody: { requests: [
+      { unmergeCells: { range: { sheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 1, endColumnIndex: headerEnd } } },
+      { deleteDimension: { range: { sheetId, dimension: "COLUMNS", startIndex: layout.columns[first], endIndex: layout.columns[last] + 1 } } },
+    ] },
+  });
+  await rewriteRoadmapHeaders(spreadsheetId, sheetId, sheetTitle, layout.months.filter((month) => !month.startsWith(`${value}-`)));
+  roadmapCache(spreadsheetId, sheetTitle).invalidate();
 }
 
 /* ============================ Schedule ============================ */
@@ -439,7 +676,8 @@ function scheduleCellValue(sheetTitle: ScheduleSheetName, field: string, value: 
       .toISOString()
       .slice(0, 10);
   }
-  return String(value ?? "").trim();
+  const text = String(value ?? "");
+  return sheetTitle.endsWith(" Issues") ? text : text.trim();
 }
 
 function scheduleTableRecords(
@@ -447,6 +685,7 @@ function scheduleTableRecords(
   values: unknown[][],
 ): Record<string, Record<string, string>> {
   const header = (values[0] ?? []).map((value) => String(value ?? "").trim());
+  if (sheetTitle === "HW Schedule" && values.length) existingHardwareHeader(header);
   if (header[0] !== "Project") return {};
 
   const records: Record<string, Record<string, string>> = {};
@@ -463,7 +702,47 @@ function scheduleTableRecords(
   return records;
 }
 
-export async function readScheduleDashboardTables(
+const scheduleTableReads = new Map<string, ReturnType<typeof createReadCache<ScheduleTablesData>>>();
+
+export async function readSchedulePlanTables() {
+  if (process.env.PDC_DATABASE_ID) return (await import("./unified-database-store")).readUnifiedPlanMetadata();
+  const names = ["HW Schedule", "SW Schedule", "Camera Schedule"] as const;
+  const {data} = await getSheets().spreadsheets.values.batchGet({spreadsheetId:requireScheduleId(),ranges:names.map(quotedSheetTitle),valueRenderOption:"UNFORMATTED_VALUE",dateTimeRenderOption:"SERIAL_NUMBER"});
+  return Object.fromEntries(names.map((name,i)=>[name,scheduleTableRecords(name,data.valueRanges?.[i]?.values??[])])) as Pick<ScheduleTablesData,typeof names[number]>;
+}
+
+export function readScheduleDashboardTables(spreadsheetId: string = requireScheduleId()): Promise<ScheduleTablesData> {
+  if (process.env.PDC_DATABASE_ID && spreadsheetId === requireScheduleId()) return import('./unified-database-store').then(store => store.readUnifiedDashboard());
+  let cache = scheduleTableReads.get(spreadsheetId);
+  if (!cache) {
+    cache = createReadCache(30_000, () => loadScheduleDashboardTables(spreadsheetId), 5_000);
+    scheduleTableReads.set(spreadsheetId, cache);
+  }
+  return cache.get();
+}
+
+/** Baseline owners and undated records for the selected project, never the whole dashboard. */
+export async function readDashboardProject(project: string): Promise<ScheduleTablesData> {
+  if (process.env.PDC_DATABASE_ID) return (await import('./unified-database-store')).readUnifiedDashboard(project);
+  const names = Object.keys(SCHEDULE_TABLES) as ScheduleSheetName[];
+  const spreadsheetId = requireScheduleId(), values = getSheets().spreadsheets.values;
+  const get = (ranges: string[]) => values.batchGet({ spreadsheetId, ranges, valueRenderOption: "UNFORMATTED_VALUE", dateTimeRenderOption: "SERIAL_NUMBER" }).then(r => r.data.valueRanges ?? []);
+  const index = await get(names.flatMap(n => [quotedSheetTitle(n)+"!1:1", quotedSheetTitle(n)+"!A:A"]));
+  const rows = names.flatMap((n,i) => {
+    const row = (index[i*2+1]?.values??[]).map(r => String(r[0]??"").trim()).lastIndexOf(project);
+    return row<1 ? [] : [{n, row:row+1, header:index[i*2]?.values?.[0]??[]}];
+  });
+  const selected = rows.length ? await get(rows.map(({n,row}) => quotedSheetTitle(n)+"!"+row+":"+row)) : [];
+  const tables = Object.fromEntries(names.map(n=>[n,{}])) as ScheduleTablesData;
+  rows.forEach(({n,header},i)=>{
+    const row = selected[i]?.values?.[0];
+    if (!row || String(row[0]??"").trim()!==project) throw new Error("Project rows changed. Retry.");
+    tables[n]=scheduleTableRecords(n,[header,row]);
+  });
+  return tables;
+}
+
+async function loadScheduleDashboardTables(
   spreadsheetId: string = requireScheduleId(),
 ): Promise<ScheduleTablesData> {
   const names = Object.keys(SCHEDULE_TABLES) as ScheduleSheetName[];
@@ -481,6 +760,21 @@ export async function readScheduleDashboardTables(
   return Object.fromEntries(entries) as ScheduleTablesData;
 }
 
+const hardwareReadCache = createReadCache(30_000, async (): Promise<Record<string, Record<string, string>>> => {
+  const response = await getSheets().spreadsheets.values.get({
+    spreadsheetId: requireScheduleId(),
+    range: quotedSheetTitle("HW Schedule"),
+    valueRenderOption: "UNFORMATTED_VALUE",
+    dateTimeRenderOption: "SERIAL_NUMBER",
+  });
+  return scheduleTableRecords("HW Schedule", (response.data.values ?? []) as unknown[][]);
+}, 5_000);
+
+export function readHardwareSchedule(): Promise<Record<string, Record<string, string>>> {
+  if (process.env.PDC_DATABASE_ID) return import('./unified-database-store').then(store => store.readUnifiedHardwareMetadata());
+  return hardwareReadCache.get();
+}
+
 async function ensureScheduleTableHeader(
   sheetTitle: ScheduleSheetName,
   spreadsheetId: string,
@@ -495,6 +789,59 @@ async function ensureScheduleTableHeader(
   });
   const props = meta.data.sheets?.find((sheet) => sheet.properties?.title === sheetTitle)?.properties;
   if (props?.sheetId == null) throw new Error(`工作表不存在: ${sheetTitle}`);
+  if (sheetTitle === "HW Heatmap" || sheetTitle === "Camera Heatmap") {
+    const response = await sheets.spreadsheets.values.get({ spreadsheetId, range: `${quotedSheetTitle(sheetTitle)}!1:1` });
+    const current = (response.data.values?.[0] ?? []).map(value => String(value ?? "").trim());
+    const originalFields = expected.slice(0, expected.indexOf("Comments Config"));
+    if (current.some(Boolean) && !originalFields.every((field, index) => current[index] === field)) {
+      throw new Error(`${sheetTitle} 表头与原有 Heatmap 列不一致，已停止写入以避免覆盖数据`);
+    }
+    const header = current.some(Boolean) ? current : [...originalFields];
+    if (new Set(header.filter(Boolean)).size !== header.filter(Boolean).length) {
+      throw new Error(`${sheetTitle} 存在重名表头，已停止写入以避免错列`);
+    }
+    const missing = expected.filter(field => !header.includes(field));
+    const next = [...header, ...missing];
+    if ((props.gridProperties?.columnCount ?? 0) < next.length) {
+      await sheets.spreadsheets.batchUpdate({ spreadsheetId, requestBody: { requests: [{
+        updateSheetProperties: { properties: { sheetId: props.sheetId, gridProperties: { columnCount: next.length } }, fields: "gridProperties.columnCount" },
+      }] } });
+    }
+    if (!current.some(Boolean) || missing.length) {
+      await sheets.spreadsheets.values.update({
+        spreadsheetId, range: `${quotedSheetTitle(sheetTitle)}!A1:${colToLetters(next.length)}1`,
+        valueInputOption: "RAW", requestBody: { values: [next] },
+      });
+    }
+    return next;
+  }
+  if (sheetTitle.endsWith(" Issues")) {
+    const response = await sheets.spreadsheets.values.get({ spreadsheetId, range: `${quotedSheetTitle(sheetTitle)}!1:1` });
+    const current = (response.data.values?.[0] ?? []).map(value => String(value ?? "").trim());
+    let next = issueTableHeader(sheetTitle, current, expected);
+    if (!current.some(Boolean) || next.length > current.length) {
+      const table = await sheets.spreadsheets.values.get({ spreadsheetId, range: quotedSheetTitle(sheetTitle) });
+      next = issueTableHeader(sheetTitle, current, expected, table.data.values?.slice(1) ?? []);
+      if ((props.gridProperties?.columnCount ?? 0) < next.length) {
+        await sheets.spreadsheets.batchUpdate({ spreadsheetId, requestBody: { requests: [{
+          updateSheetProperties: { properties: { sheetId: props.sheetId, gridProperties: { columnCount: next.length } }, fields: "gridProperties.columnCount" },
+        }] } });
+      }
+      const start = current.some(Boolean) ? next.length - expected.filter(field => !current.includes(field)).length : 0;
+      await sheets.spreadsheets.values.update({
+        spreadsheetId, range: `${quotedSheetTitle(sheetTitle)}!${colToLetters(start + 1)}1:${colToLetters(next.length)}1`,
+        valueInputOption: "RAW", requestBody: { values: [next.slice(start)] },
+      });
+    }
+    return next;
+  }
+  if (sheetTitle === "HW Schedule") {
+    const response = await sheets.spreadsheets.values.get({ spreadsheetId, range: `${quotedSheetTitle(sheetTitle)}!1:1` });
+    const header = response.data.values?.[0] ?? [];
+    if (header.some(value => String(value ?? "").trim())) return existingHardwareHeader(header);
+    const data = await sheets.spreadsheets.values.get({ spreadsheetId, range: `${quotedSheetTitle(sheetTitle)}!2:1000` });
+    if (data.data.values?.some(row => row.some(value => String(value ?? "").trim()))) throw new Error("HW Schedule 已有数据但表头为空，停止写入以避免日期错列");
+  }
   const currentColumns = props.gridProperties?.columnCount ?? 0;
   if (currentColumns < expected.length) {
     await sheets.spreadsheets.batchUpdate({
@@ -530,6 +877,8 @@ async function ensureScheduleTableHeader(
   return expected;
 }
 
+const scheduleHeaderCaches = new Map<string, ReturnType<typeof createReadCache<readonly string[]>>>();
+
 export async function setScheduleDashboardCell(
   sheetTitle: ScheduleSheetName,
   project: string,
@@ -537,34 +886,113 @@ export async function setScheduleDashboardCell(
   value: string,
   spreadsheetId: string = requireScheduleId(),
 ): Promise<void> {
-  const expected = await ensureScheduleTableHeader(sheetTitle, spreadsheetId);
-  const colIndex = expected.indexOf(field as never);
-  if (colIndex <= 0) throw new Error(`未知字段: ${sheetTitle} / ${field}`);
+  await setScheduleDashboardCells([{ sheet: sheetTitle, project, field, value }], spreadsheetId);
+}
 
+export type ScheduleCellEdit = { sheet: ScheduleSheetName; project: string; field: string; value: string };
+
+export async function setScheduleDashboardCells(edits: ScheduleCellEdit[], spreadsheetId = requireScheduleId()): Promise<void> {
+  if (process.env.PDC_SCHEDULE_READ_ONLY === '1') throw new Error('Schedule migration is in progress. Please retry shortly.');
+  if (process.env.PDC_DATABASE_ID && spreadsheetId === requireScheduleId()) return (await import('./unified-database-store')).setUnifiedMetadata(edits);
+  if (!edits.length) return;
+  const titles = [...new Set(edits.map(edit => edit.sheet))];
+  const headers = new Map(await Promise.all(titles.map(async title => {
+    const key = `${spreadsheetId}:${title}`;
+    let cache = scheduleHeaderCaches.get(key);
+    if (!cache) {
+      cache = createReadCache(30_000, () => ensureScheduleTableHeader(title, spreadsheetId));
+      scheduleHeaderCaches.set(key, cache);
+    }
+    return [title, title === "HW Schedule" ? await ensureScheduleTableHeader(title, spreadsheetId) : await cache.get()] as const;
+  })));
+  for (const edit of edits) if (headers.get(edit.sheet)!.indexOf(edit.field as never) <= 0) throw new Error(`未知字段: ${edit.sheet} / ${edit.field}`);
   const sheets = getSheets();
-  const projectRes = await sheets.spreadsheets.values.get({
-    spreadsheetId,
-    range: `${quotedSheetTitle(sheetTitle)}!A2:A1000`,
-  });
-  const rows = projectRes.data.values ?? [];
-  const normalizedProject = project.trim();
-  let rowIndex = rows.findIndex((row) => String(row[0] ?? "").trim() === normalizedProject);
-  if (rowIndex === -1) {
-    rowIndex = rows.length;
-    await sheets.spreadsheets.values.update({
-      spreadsheetId,
-      range: `${quotedSheetTitle(sheetTitle)}!A${rowIndex + 2}`,
-      valueInputOption: "USER_ENTERED",
-      requestBody: { values: [[normalizedProject]] },
-    });
+  const response = await sheets.spreadsheets.values.batchGet({ spreadsheetId, ranges: titles.map(title => `${quotedSheetTitle(title)}!A2:A1000`) });
+  const projects = new Map(titles.map((title, index) => [title, (response.data.valueRanges?.[index]?.values ?? []).map(row => String(row[0] ?? "").trim())]));
+  const data: sheets_v4.Schema$ValueRange[] = [];
+  for (const edit of edits) {
+    const rows = projects.get(edit.sheet)!, project = edit.project.trim();
+    let index = rows.indexOf(project);
+    if (index === -1) {
+      index = rows.length; rows.push(project);
+      data.push({ range: `${quotedSheetTitle(edit.sheet)}!A${index + 2}`, values: [[project]] });
+    }
+    const column = headers.get(edit.sheet)!.indexOf(edit.field as never) + 1;
+    data.push({ range: `${quotedSheetTitle(edit.sheet)}!${colToLetters(column)}${index + 2}`, values: [[edit.value]] });
   }
+  // These editable status fields are strings, including rich text and JSON configs.
+  await sheets.spreadsheets.values.batchUpdate({ spreadsheetId, requestBody: { valueInputOption: "RAW", data } });
+  scheduleTableReads.get(spreadsheetId)?.invalidate();
+  if (titles.includes("HW Schedule")) hardwareReadCache.invalidate();
+}
 
-  await sheets.spreadsheets.values.update({
-    spreadsheetId,
-    range: `${quotedSheetTitle(sheetTitle)}!${colToLetters(colIndex + 1)}${rowIndex + 2}`,
-    valueInputOption: "USER_ENTERED",
-    requestBody: { values: [[value]] },
+const STATUS_HISTORY_SHEET = "Status Versions";
+const STATUS_HISTORY_HEADER = ["Key", "Project", "Section", "Week", "Data", "Saved At"];
+
+function statusHistoryKey(project: string, sheet: StatusHistorySheet, week: string): string {
+  return JSON.stringify([project, sheet, week]);
+}
+
+function statusHistoryRecord(sheet: StatusHistorySheet, input: unknown): Record<string, string> {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return {};
+  const allowed = new Set<string>(SCHEDULE_TABLES[sheet].filter(field => field !== "Project"));
+  return Object.fromEntries(Object.entries(input).filter((entry): entry is [string, string] => allowed.has(entry[0]) && typeof entry[1] === "string"));
+}
+
+const statusHistoryRead = createReadCache(30_000, async () => {
+  const spreadsheetId = requireScheduleId();
+  if (await getSheetId(spreadsheetId, STATUS_HISTORY_SHEET) === null) return [];
+  const response = await getSheets().spreadsheets.values.get({ spreadsheetId, range: `${quotedSheetTitle(STATUS_HISTORY_SHEET)}!A:F`, valueRenderOption: "UNFORMATTED_VALUE" });
+  const rows = response.data.values ?? [];
+  if (!rows[0]?.some(Boolean)) return [];
+  if (STATUS_HISTORY_HEADER.some((field, index) => rows[0]?.[index] !== field)) throw new Error("Status Versions 表头不匹配，已停止读取历史记录");
+  return rows.slice(1);
+}, 5_000);
+
+export async function readProjectStatusVersions(project: string): Promise<Partial<Record<StatusHistorySheet, Record<string, Record<string, string>>>>> {
+  if (process.env.PDC_DATABASE_ID) return (await import('./unified-database-store')).readUnifiedVersions(project);
+  const rows = await statusHistoryRead.get();
+  const versions: Partial<Record<StatusHistorySheet, Record<string, Record<string, string>>>> = {};
+  for (const row of rows) {
+    const sheet = String(row[2] ?? "") as StatusHistorySheet, week = String(row[3] ?? "");
+    if (!SCHEDULE_TABLES[sheet] || (!sheet.endsWith(" Heatmap") && !sheet.endsWith(" Issues")) || row[0] !== statusHistoryKey(project, sheet, week)) continue;
+    try { (versions[sheet] ??= {})[week] = statusHistoryRecord(sheet, JSON.parse(String(row[4] ?? "{}"))); } catch { /* Ignore a damaged snapshot without inventing history. */ }
+  }
+  return versions;
+}
+
+export async function saveStatusVersion(project: string, sheet: StatusHistorySheet, week: string, input: Record<string, string>): Promise<Record<string, string>> {
+  return (await saveStatusVersions(project, week, [{ sheet, record: input }]))[sheet]!;
+}
+
+export async function saveStatusVersions(project: string, week: string, entries: { sheet: StatusHistorySheet; record: Record<string, string> }[]): Promise<Partial<Record<StatusHistorySheet, Record<string, string>>>> {
+  if (process.env.PDC_SCHEDULE_READ_ONLY === '1') throw new Error('Schedule migration is in progress. Please retry shortly.');
+  if (process.env.PDC_DATABASE_ID) return (await import('./unified-database-store')).saveUnifiedVersions(project, week, entries);
+  const spreadsheetId = requireScheduleId(), sheets = getSheets();
+  const savedAt = new Date().toISOString();
+  const records: Partial<Record<StatusHistorySheet, Record<string, string>>> = {};
+  const values = entries.map(({ sheet, record }) => {
+    const data = statusHistoryRecord(sheet, record), serialized = JSON.stringify(data);
+    if (serialized.length > 45_000) throw new Error("This weekly version is too large for one Google Sheets cell. Shorten the text before saving.");
+    records[sheet] = data;
+    return [statusHistoryKey(project, sheet, week), project, sheet, week, serialized, savedAt];
   });
+  try { await ensureSheet(spreadsheetId, STATUS_HISTORY_SHEET); }
+  catch (error) { if (await getSheetId(spreadsheetId, STATUS_HISTORY_SHEET) === null) throw error; }
+  const response = await sheets.spreadsheets.values.get({ spreadsheetId, range: `${quotedSheetTitle(STATUS_HISTORY_SHEET)}!A1:F1` });
+  const rows = response.data.values ?? [];
+  if (!rows[0]?.some(Boolean)) {
+    await sheets.spreadsheets.values.update({ spreadsheetId, range: `${quotedSheetTitle(STATUS_HISTORY_SHEET)}!A1:F1`, valueInputOption: "RAW", requestBody: { values: [STATUS_HISTORY_HEADER] } });
+  } else if (STATUS_HISTORY_HEADER.some((field, index) => rows[0]?.[index] !== field)) {
+    throw new Error("Status Versions 表头不匹配，已停止写入以避免覆盖数据");
+  }
+  await sheets.spreadsheets.values.append({
+    spreadsheetId, range: `${quotedSheetTitle(STATUS_HISTORY_SHEET)}!A:F`,
+    valueInputOption: "RAW", insertDataOption: "INSERT_ROWS",
+    requestBody: { values },
+  });
+  statusHistoryRead.invalidate();
+  return records;
 }
 
 /** 读取某项目的 Schedule;工作表不存在时返回 null(未录入) */
@@ -615,6 +1043,8 @@ export async function setScheduleCell(
   value: string,
   spreadsheetId: string = requireScheduleId(),
 ): Promise<void> {
+  if (process.env.PDC_SCHEDULE_READ_ONLY === '1') throw new Error('Schedule data is being migrated. Please retry shortly.');
+  if (process.env.PDC_DATABASE_ID) throw new Error('Use the shared project schedule editor to save dates. This legacy per-project sheet endpoint is no longer used.');
   const title = sanitizeSheetTitle(project);
   const sheets = getSheets();
   await ensureSheet(spreadsheetId, title);
@@ -654,43 +1084,14 @@ export async function setScheduleCell(
   });
 }
 
-/* ============================ 项目对照表 ============================ */
+/* ============================ 项目元数据 ============================ */
 
 export interface ProjectMeta {
-  /** C 列 Design Team(可能为空 → uncategorized) */
+  designAssignment?:string;
+  /** Design Team(可能为空 → uncategorized) */
   designTeam: string;
-  /** D 列 Product Family(可能为空 → uncategorized) */
+  /** Product Family(可能为空 → uncategorized) */
   productFamily: string;
-}
-
-function requireReferenceId(): string {
-  const id = process.env.REFERENCE_SPREADSHEET_ID;
-  if (!id) throw new Error("REFERENCE_SPREADSHEET_ID 未配置");
-  return id;
-}
-
-/** 读取项目对照表:以 B 列(Project)为 key,返回 C 列(Design Team)+D 列(Product Family) */
-export async function readProjectReference(
-  spreadsheetId: string = requireReferenceId(),
-  sheetTitle = "Roadmap",
-): Promise<Record<string, ProjectMeta>> {
-  const sheets = getSheets();
-  const res = await sheets.spreadsheets.values.get({
-    spreadsheetId,
-    range: `${sheetTitle}!B1:D1000`,
-    valueRenderOption: "UNFORMATTED_VALUE",
-  });
-  const rows = res.data.values ?? [];
-  const map: Record<string, ProjectMeta> = {};
-  for (const r of rows.slice(1)) {
-    const name = String(r[0] ?? "").trim(); // B 列 Project
-    if (!name) continue;
-    map[name] = {
-      designTeam: String(r[1] ?? "").trim(), // C 列
-      productFamily: String(r[2] ?? "").trim(), // D 列
-    };
-  }
-  return map;
 }
 
 /* ============================ 工具 ============================ */
@@ -718,8 +1119,14 @@ interface OnepageData {
 }
 
 /** 读 Onepage 全表;自动查找含 "Project" 的表头行(不一定在第 1 行) */
-async function readOnepage(): Promise<OnepageData> {
+async function loadOnepage(): Promise<OnepageData> {
   const sheets = getSheets();
+  const snapshot = await cachedRoadmapDatabase(sheets, requireRoadmapId(), 'Roadmap');
+  if (snapshot.data) {
+    const rows=onepageDatabaseRows(snapshot.data);
+    rows.forEach((row,i)=>{const link=snapshot.assignments?.get(snapshot.data.projects[i].project_id);if(link)row["Design Assignment"]=link.value;});
+    return {header:ONEPAGE_HEADER,rows,headerRow:0};
+  }
   const res = await sheets.spreadsheets.values.get({
     spreadsheetId: requireRoadmapId(),
     range: "Onepage!A1:Z1000",
@@ -748,50 +1155,53 @@ async function readOnepage(): Promise<OnepageData> {
   return { header, rows, headerRow };
 }
 
+const onepageReadCache = createReadCache(30_000, loadOnepage, 5_000);
+export function invalidateProjectSheetCaches() {
+  for (const cache of [...roadmapReadCaches.values(), ...scheduleTableReads.values()]) cache.invalidate();
+  onepageReadCache.invalidate(); hardwareReadCache.invalidate(); statusHistoryRead.invalidate();
+}
+
+function readOnepage(): Promise<OnepageData> {
+  return onepageReadCache.get();
+}
+
 /** 读 Onepage 表的筛选选项(Design Team=B 列,Product Family=C 列,去重) */
 export async function readOnepageFilterOptions(): Promise<{
   designs: string[];
   families: string[];
+  categoryMapping: Record<string,string>;
+  designGroups: DesignGroup[];
   hasUncategorized: boolean;
 }> {
-  const { rows } = await readOnepage();
-  const designs = new Set<string>();
-  const families = new Set<string>();
+  const [{rows}, options, children] = await Promise.all([readOnepage(),readClassifications(),readDesignOptions()]);
+  const designs = new Set(options.filter(r=>r.kind==="team").map(r=>r.name));
+  const families = new Set(options.filter(r=>r.kind==="family").map(r=>r.name));
   let hasUncategorized = false;
   for (const r of rows) {
-    const d = r["Design Team"]?.trim();
-    const f = r["Product Family"]?.trim();
-    if (d) designs.add(d);
-    else hasUncategorized = true;
-    if (f) families.add(f);
-    else hasUncategorized = true;
-  }
-  // 选项以常量全量集为准:families 合并新分类(即使表里暂无数据),
-  // designs 只保留仍在选项中的值(已删除的如 IoT 不再出现在筛选器)
-  for (const f of PRODUCT_FAMILY_OPTIONS) families.add(f);
-  for (const d of [...designs]) {
-    if (!DESIGN_TEAM_OPTIONS.includes(d)) designs.delete(d);
+    const {designTeam:d,productFamily:f}=classifyProject(options,r["Design Team"]??"",r["Product Family"]??"");
+    if (!d || !f) hasUncategorized = true;
   }
   return {
-    designs: [...designs].sort(),
-    families: [...families].sort(),
+    designs: [...designs],
+    families: [...families],
+    designGroups:designGroups(options,children),
+    categoryMapping:Object.fromEntries(options.filter(r=>r.kind==="family").map(r=>[r.name,r.category])),
     hasUncategorized,
   };
 }
 
 /** 读 Onepage 表的项目元数据映射(project → Design Team / Product Family) */
-export async function readOnepageProjectMeta(): Promise<
-  Record<string, { designTeam: string; productFamily: string }>
-> {
-  const { rows } = await readOnepage();
-  const meta: Record<string, { designTeam: string; productFamily: string }> = {};
+export async function readOnepageProjectMeta(includeDesignAssignment=false) {
+  const [{rows},options] = await Promise.all([readOnepage(),readClassifications()]);
+  const meta: Record<string, ReturnType<typeof classifyProject>&{designAssignment?:string}> = {};
   for (const r of rows) {
     const p = r["Project"]?.trim();
     if (!p) continue;
-    meta[p] = {
-      designTeam: r["Design Team"]?.trim() ?? "",
-      productFamily: r["Product Family"]?.trim() ?? "",
-    };
+    meta[p] = classifyProject(options,r["Design Team"]??"",r["Product Family"]??"");
+    if(includeDesignAssignment&&r["Design Assignment"]){
+      const team=findClassification(options,"team",meta[p].designTeam);
+      if((team?.key==="Inhouse"&&r["Design Assignment"].startsWith("pd:"))||(team?.key==="ODM"&&r["Design Assignment"].startsWith("vendor:")))meta[p].designAssignment=r["Design Assignment"];
+    }
   }
   return meta;
 }
@@ -800,9 +1210,29 @@ export async function readOnepageProjectMeta(): Promise<
 export async function readProjectDetails(
   project: string,
 ): Promise<Record<string, string>> {
-  const { rows } = await readOnepage();
+  const [{rows},options] = await Promise.all([readOnepage(),readClassifications()]);
   const p = project.trim();
-  return rows.find((r) => r["Project"] === p) ?? {};
+  const row=rows.find(r=>r.Project===p);if(!row)return {};
+  const meta=classifyProject(options,row["Design Team"]??"",row["Product Family"]??"");
+  const assignment=row["Design Assignment"]??"",team=findClassification(options,"team",meta.designTeam);
+  return {...row,"Design Team":meta.designTeam,"Product Family":meta.productFamily,"Design Assignment":
+    (team?.key==="Inhouse"&&assignment.startsWith("pd:"))||(team?.key==="ODM"&&assignment.startsWith("vendor:"))?assignment:""};
+}
+
+export async function assertClassificationUnused(item:Classification) {
+  const snapshot=await readRoadmapDatabase(getSheets(),requireRoadmapId(),"Roadmap");
+  if(!snapshot.data)throw new ClassificationError("Cannot verify Roadmap assignments. Nothing was deleted.");
+  const used=isDesignOption(item.kind)
+    ? Array.from(snapshot.assignments!.values()).some(a=>a.value===item.kind+":"+item.key)
+    : snapshot.data.projects.some(p=>p[item.kind==="team"?"design_team":"product_family"].trim().toLowerCase()===item.name.toLowerCase());
+  if(used)throw new ClassificationError("This option is used by a Roadmap project. Reassign it in Roadmap before deleting.");
+}
+
+export async function syncRoadmapClassification(item:Classification,previousName:string) {
+  const ok=await writeRoadmapDatabase(getSheets(),requireRoadmapId(),"Roadmap",{action:"renameClassification",
+    column:item.kind==="team"?"design_team":"product_family",names:[previousName],name:item.name});
+  if(!ok)throw Error("Roadmap is not using its project database.");
+  invalidateProjectSheetCaches();
 }
 
 /** 写入/更新项目详情(Onepage 表);已存在则更新该行,否则追加新行 */
@@ -811,7 +1241,28 @@ export async function writeProjectDetails(
   fields: Record<string, string>,
 ): Promise<void> {
   const sheets = getSheets();
-  const { rows, headerRow } = await readOnepage();
+  if("Design Assignment" in fields&&!("Design Team" in fields))throw Error("Select a Design Team with its assignment.");
+  if("Design Team" in fields || "Product Family" in fields || "Design Assignment" in fields) {
+    const options=await readClassifications();
+    fields={...fields};
+    for(const [label,kind] of [["Design Team","team"],["Product Family","family"]] as const)if(fields[label]){
+      const item=findClassification(options,kind,fields[label]);if(!item)throw Error("Unknown "+label+". Reload the classification options.");
+      fields[label]=item.name;
+    }
+    const team=findClassification(options,"team",fields["Design Team"]??"");
+    if(fields["Design Assignment"]!==undefined&&typeof fields["Design Assignment"]!=="string")throw Error("Choose a single PD or vendor.");
+    if(fields["Design Assignment"]){
+      const group=designGroups(options,await readDesignOptions()).find(g=>g.team===team?.name);
+      if(!group?.options.some(o=>o.value===fields["Design Assignment"]))throw Error("The selected PD or vendor does not belong to this Design Team.");
+    }
+  }
+  if (await writeRoadmapDatabase(sheets, requireRoadmapId(), 'Roadmap', { action: 'saveDetails', project, fields })) {
+    onepageReadCache.invalidate();
+    roadmapCache(requireRoadmapId(), 'Roadmap').invalidate();
+    return;
+  }
+  if(fields["Design Assignment"])throw Error("Design assignments require the Roadmap database.");
+  const { rows, headerRow } = await loadOnepage();
   const rowIdx = rows.findIndex((r) => r["Project"] === project.trim());
   const values = ONEPAGE_HEADER.map((h) =>
     h === "Project" ? project : fields[h] ?? "",
@@ -847,4 +1298,5 @@ export async function writeProjectDetails(
       requestBody: { values: [values] },
     });
   }
+  onepageReadCache.invalidate();
 }

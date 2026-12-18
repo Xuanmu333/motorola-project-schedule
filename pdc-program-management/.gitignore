@@ -43,3 +43,6 @@ next-env.d.ts
 
 # 部署环境变量(含密钥,勿提交)
 /scripts/deploy.env
+
+# Local Automation Workspace cover uploads
+.automation-uploads/

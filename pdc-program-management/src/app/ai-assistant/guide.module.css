@@ -1,0 +1,29 @@
+.pointer {
+  transform: translate(374px, 89px);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .panel { animation: slide 2.5s ease-in-out 2; }
+  .pointer { animation: hoverEdge 2.5s ease-in-out 2; }
+  .timer {
+    position: absolute;
+    inset: auto 0 0;
+    height: 3px;
+    background: #8bb5ff;
+    transform-origin: left;
+    animation: countdown 5s linear forwards;
+  }
+
+  @keyframes hoverEdge {
+    0%, 8%, 100% { transform: translate(187px, 116px); }
+    35%, 72% { transform: translate(374px, 89px); }
+    88% { transform: translate(59px, 102px); }
+  }
+  @keyframes slide {
+    0%, 35%, 100% { transform: translateX(290px); }
+    52%, 88% { transform: translateX(0); }
+  }
+  @keyframes countdown {
+    to { transform: scaleX(0); }
+  }
+}

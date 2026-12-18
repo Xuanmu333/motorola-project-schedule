@@ -1,14 +1,19 @@
+import { invalidateProjectNameCaches } from '@/lib/project-name-cache';
 import { NextResponse } from "next/server";
 import {
   addRoadmapPrice,
+  addRoadmapMonth,
   addRoadmapYear,
+  deleteRoadmapMonth,
+  deleteRoadmapYear,
   readOnepageFilterOptions,
   readOnepageProjectMeta,
-  readProjectReference,
   readRoadmap,
   setRoadmapCell,
 } from "@/lib/sheets";
 import { requireEditor, requireViewer } from "@/lib/auth-guard";
+import { sheetsErrorResponse } from "@/lib/sheets-error";
+import { ProjectNameError } from "@/lib/project-master";
 
 export const dynamic = "force-dynamic";
 
@@ -17,29 +22,34 @@ export async function GET() {
   const guard = await requireViewer("roadmap");
   if (!guard.ok) return guard.response;
   try {
-    const [data, projects, filterOptions, onepageProjects] = await Promise.all([
+    const [data, filterOptions, onepageProjects] = await Promise.all([
       readRoadmap(),
-      readProjectReference().catch(() => ({})), // 对照表不可用时不影响主数据
-      // 筛选选项:Onepage 表 B/C 列;读取失败时省略,由客户端回退对照表
+      // 筛选选项:Onepage 表 B/C 列;读取失败时省略,由客户端根据项目元数据生成
       readOnepageFilterOptions().catch(() => undefined),
-      // 项目元数据(Design Team/Product Family):Onepage 表优先,客户端用于筛选匹配
-      readOnepageProjectMeta().catch(() => ({})),
+      // 项目元数据(Design Team/Product Family):来自 Onepage,客户端用于筛选匹配
+      readOnepageProjectMeta(true).catch(() => ({} as Awaited<ReturnType<typeof readOnepageProjectMeta>>)),
     ]);
+    const projects = onepageProjects;
+    // Prices are also the keys of the cell map. Replace both before serializing a viewer response.
+    const pricesVisible = guard.session.canEdit;
+    const rowKeys = data.prices.map((price, index) => pricesVisible ? price : `row-${index}`);
     return NextResponse.json(
       {
-        ...data,
+        months: data.months,
+        prices: rowKeys,
+        cells: pricesVisible ? data.cells : Object.fromEntries(data.prices.map((price, i) => [rowKeys[i], data.cells[price] ?? {}])),
+        pricesVisible,
         projects,
-        onepageProjects,
+        onepageProjects: projects,
+        categoryMapping: filterOptions?.categoryMapping ?? {},
         ...(filterOptions ? { filterOptions } : {}),
       },
       { headers: { "Cache-Control": "no-store" } },
     );
   } catch (err) {
-    console.error("[api/roadmap] GET", err);
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : "读取失败" },
-      { status: 502 },
-    );
+    const failure = sheetsErrorResponse(err, "读取 Roadmap 失败");
+    console.error("[api/roadmap] GET", failure.error);
+    return NextResponse.json({ error: failure.error }, { status: failure.status });
   }
 }
 
@@ -50,7 +60,7 @@ export async function GET() {
  *  - { action: "addYear", year } 新增年份(自动生成 12 个月份列)
  */
 export async function POST(req: Request) {
-  const guard = await requireEditor("roadmap");
+  const guard = await requireEditor("roadmap", true);
   if (!guard.ok) return guard.response;
 
   let body: {
@@ -59,11 +69,35 @@ export async function POST(req: Request) {
     month?: string;
     value?: string;
     year?: string;
+    oldName?: string;
+    newName?: string;
   };
   try {
     body = await req.json();
   } catch {
     return NextResponse.json({ error: "请求体无效" }, { status: 400 });
+  }
+
+  if (body.action === "renameProject") {
+    if (typeof body.oldName !== "string" || typeof body.newName !== "string") return NextResponse.json({ error: "Project names are required." }, { status: 400 });
+    try {
+      const origin = req.headers.get("origin"), host = req.headers.get("x-forwarded-host") ?? req.headers.get("host");
+      if (!origin || new URL(origin).host !== host) return NextResponse.json({ error: "Invalid request origin." }, { status: 403 });
+      const { renameProjectAcrossPdc } = await import("@/lib/project-rename-store");
+      await renameProjectAcrossPdc(body.oldName, body.newName);
+      return NextResponse.json({ ok: true });
+    } catch (err) {
+      if (err instanceof ProjectNameError) return NextResponse.json({ error: err.message }, { status: 409 });
+      const failure = sheetsErrorResponse(err, "Project rename was not completed. Retry the same name to resume.");
+      return NextResponse.json({ error: failure.error }, { status: failure.status });
+    }
+  }
+
+  try {
+    const { assertProjectWritesAvailable } = await import("@/lib/project-rename-store");
+    await assertProjectWritesAvailable();
+  } catch {
+    return NextResponse.json({ error: "项目同步未完成，请先重试原来的项目改名。" }, { status: 503 });
   }
 
   // 新增 Price 行
@@ -102,6 +136,31 @@ export async function POST(req: Request) {
     }
   }
 
+  if (body.action === "addMonth" || body.action === "deleteMonth") {
+    const month = body.month?.trim();
+    if (!month) return NextResponse.json({ error: "缺少 month" }, { status: 400 });
+    try {
+      if (body.action === "addMonth") await addRoadmapMonth(month);
+      else await deleteRoadmapMonth(month);
+      return NextResponse.json({ ok: true });
+    } catch (err) {
+      console.error(`[api/roadmap] POST ${body.action}`, err);
+      return NextResponse.json({ error: err instanceof Error ? err.message : "月份操作失败" }, { status: 502 });
+    }
+  }
+
+  if (body.action === "deleteYear") {
+    const year = body.year?.trim();
+    if (!year) return NextResponse.json({ error: "缺少 year" }, { status: 400 });
+    try {
+      await deleteRoadmapYear(year);
+      return NextResponse.json({ ok: true });
+    } catch (err) {
+      console.error("[api/roadmap] POST deleteYear", err);
+      return NextResponse.json({ error: err instanceof Error ? err.message : "删除年份失败" }, { status: 502 });
+    }
+  }
+
   const { price, month, value } = body;
   if (!price?.trim() || !month?.trim()) {
     return NextResponse.json(
@@ -112,6 +171,7 @@ export async function POST(req: Request) {
 
   try {
     await setRoadmapCell(price.trim(), month.trim(), (value ?? "").trim());
+    await invalidateProjectNameCaches();
     return NextResponse.json({ ok: true });
   } catch (err) {
     console.error("[api/roadmap] POST", err);

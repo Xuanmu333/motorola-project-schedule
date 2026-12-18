@@ -1,9 +1,11 @@
 import { NextResponse } from "next/server";
+import { sheetsErrorResponse } from "@/lib/sheets-error";
 import {
   readProjectDetails,
   writeProjectDetails,
 } from "@/lib/sheets";
 import { requireEditor, requireViewer } from "@/lib/auth-guard";
+import { invalidateProjectScheduleContext } from "@/lib/project-schedule-service";
 
 export const dynamic = "force-dynamic";
 
@@ -20,11 +22,9 @@ export async function GET(req: Request) {
     const fields = await readProjectDetails(project);
     return NextResponse.json({ project, fields });
   } catch (err) {
-    console.error("[api/project-details] GET", err);
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : "读取失败" },
-      { status: 502 },
-    );
+    const failure = sheetsErrorResponse(err, "读取项目详情失败");
+    console.error("[api/project-details] GET", failure.error);
+    return NextResponse.json({ error: failure.error }, { status: failure.status });
   }
 }
 
@@ -48,6 +48,7 @@ export async function POST(req: Request) {
   }
   try {
     await writeProjectDetails(project, fields);
+    invalidateProjectScheduleContext();
     return NextResponse.json({ ok: true, project });
   } catch (err) {
     console.error("[api/project-details] POST", err);

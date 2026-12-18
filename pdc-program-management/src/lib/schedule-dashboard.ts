@@ -60,6 +60,25 @@ export const SW_HEATMAP_FIELDS = [
   "Camera", "Modem", "Touch", "Performance",
 ] as const;
 
+const WATCH_SW_HEATMAP_GROUPS = {
+  Device: [
+    "Function", "UI/UX", "Battery Life", "Stability", "Performance", "Compatibility", "Connectivity",
+    "GPS", "Audio", "Modem", "OTA", "Watch Face", "CBS", "Instrumentation", "Localization",
+    "Algo - Basic Vital", "Algo - Daily activities", "Algo - Exercise", "Algo - Exercise detection",
+    "Algo - Wear detection", "Algo - Fall down Detection", "Algo - Sleep",
+  ],
+  "CA & Cloud & AI": ["CA: Functions", "CA: UI/UX", "CA: Stability", "CA: Performance", "AI: Functions", "AI: Performance"],
+} as const;
+
+const SW_HEATMAP_PROFILES = {
+  watch: WATCH_SW_HEATMAP_GROUPS,
+  earbuds: { "": [
+    "Device FW: Functions", "Device FW: Performance", "App: Functions",
+    "Device FW: Compatibility", "Device FW: Battery Life", "App: Performance",
+    "Device FW: Stability", "Device FW: Security", "App: Stability",
+  ] },
+} as const;
+
 export const CAMERA_HEATMAP_GROUPS = {
   HW: ["Module", "Phone", "factory", "supply"],
   IQ: ["KSP Case", "Photo", "Zoom", "Video", "Preview", "3rd App"],
@@ -72,6 +91,131 @@ export const CAMERA_HEATMAP_FIELDS = Object.entries(CAMERA_HEATMAP_GROUPS).flatM
 );
 
 export type RiskLevel = "low" | "middle" | "high";
+export const HEATMAP_RISK_STYLE: Record<RiskLevel, { label: string; color: string; tint: string }> = {
+  low: { label: "Low risk", color: "#28A96B", tint: "#EAF8F0" },
+  middle: { label: "Middle risk", color: "#E9A23B", tint: "#FFF5DC" },
+  high: { label: "High risk", color: "#E25151", tint: "#FFE9E7" },
+};
+
+export function heatmapRisk(value: unknown): RiskLevel | null {
+  return value === "low" || value === "middle" || value === "high" ? value : null;
+}
+
+export function heatmapRiskStyle(value: unknown) {
+  const risk = heatmapRisk(value);
+  return risk ? HEATMAP_RISK_STYLE[risk] : { label: "Not rated", color: "#88919D", tint: "#F1F2F4" };
+}
+
+type HeatmapCustomOption = { id: string; label: string; risk: RiskLevel | null; standardLabel?:string; standardId?:string };
+export type HeatmapConfig = { hidden: string[]; custom: HeatmapCustomOption[]; order: string[] };
+
+export const HEATMAP_FIELDS = { "HW Heatmap": HW_HEATMAP_FIELDS, "SW Heatmap": SW_HEATMAP_FIELDS, "Camera Heatmap": CAMERA_HEATMAP_FIELDS };
+type HeatmapModule = { id: string; label: string; group?: string };
+
+// Weekly storage preserves item IDs across saves. Keep the project-local group
+// in that namespace, as with Camera field IDs, without migrating historical rows.
+export const newProjectHeatmapId = (group: string) => `custom-${crypto.randomUUID()}:${group}`;
+export const projectHeatmapGroup = (id: string) => /^custom-[\da-f-]{36}:(.*)$/iu.exec(id)?.[1];
+
+// Family defaults reuse existing card IDs and weekly storage; no Phone columns are added.
+export function familySwHeatmap(profile: keyof typeof SW_HEATMAP_PROFILES, record: Record<string,string>, saved: HeatmapConfig) {
+  const groups: Record<string, readonly string[]> = SW_HEATMAP_PROFILES[profile];
+  const prefix=profile+"-sw:";
+  const comments=parseHeatmapComments(record["Comments Config"]??"");
+  const existing=heatmapModules("SW Heatmap",record,saved);
+  const standardNames=new Set(Object.values(groups).flat());
+  const custom=[...saved.custom], modules:HeatmapModule[]=[], bound=new Set<string>();
+  const defaults=new Map<string,string>();
+  const hasData=(id:string)=>Boolean(record[id] || record[id+" Label"]?.trim() && record[id+" Label"].trim()!==id || comments[id]);
+  for(const [group,labels] of Object.entries(groups)) for(const label of labels){
+    const native=SW_HEATMAP_FIELDS.some(s=>s===label), id=native?label:prefix+label;
+    let item=existing.find(x=>x.id===id);
+    if(!item) item=existing.find(x=>projectHeatmapGroup(x.id)===undefined&&!bound.has(x.id)&&!x.id.startsWith(prefix)&&!standardNames.has(x.id)&&normalizedModuleName(x.label)===normalizedModuleName(label));
+    if(!item){item={id,label};custom.push({id,label,risk:null});}
+    modules.push({...item,group});bound.add(item.id);defaults.set(item.id,id);
+  }
+  for(const item of existing) if(!bound.has(item.id)&&(saved.custom.some(c=>c.id===item.id)||hasData(item.id))){
+    const group=profile==="watch"?(/^(CA|AI)\s*:/i.test(item.label)?"CA & Cloud & AI":"Device"):"";
+    modules.push({...item,group:projectHeatmapGroup(item.id)??group});
+  }
+  // Old weekly records serialize Phone's default column order even when nobody reordered it.
+  const implicit=existing.map(m=>m.id);
+  const order=saved.order.length===implicit.length&&saved.order.every((id,i)=>id===implicit[i])?[]:saved.order;
+  return {modules,defaults,groupNames:Object.keys(groups),config:{...saved,custom,order}};
+}
+
+export function heatmapModules(sheet: keyof typeof HEATMAP_FIELDS, record: Record<string, string>, config: HeatmapConfig): HeatmapModule[] {
+  return [...HEATMAP_FIELDS[sheet].map(id => {
+    const [group, name] = sheet === "Camera Heatmap" ? id.split(" · ") : ["", id];
+    return { id, group, label: record[id + " Label"]?.trim() || name };
+  }), ...config.custom.map(item=>{
+    const group=projectHeatmapGroup(item.id);
+    return group===undefined?item:{...item,group};
+  })];
+}
+
+function normalizedModuleName(name: string) {
+  return name.normalize("NFKC").trim().toLowerCase().replace(/\s+/g, " ").replace(/\s*·\s*/g, "·");
+}
+
+export function matchingHeatmapModule(modules: HeatmapModule[], candidate: Pick<HeatmapModule, "label" | "group"> & {id?:string}) {
+  const name = normalizedModuleName(candidate.label);
+  return modules.find(item => {
+    const other = normalizedModuleName(item.label);
+    if (projectHeatmapGroup(item.id)!==undefined || (candidate.id && projectHeatmapGroup(candidate.id)!==undefined))
+      return (candidate.group||"")===(item.group||"") && name===other;
+    if (candidate.group && item.group) return candidate.group === item.group && name === other;
+    return name === other || (item.group && name === normalizedModuleName(item.group + " · " + item.label))
+      || (candidate.group && other === normalizedModuleName(candidate.group + " · " + candidate.label));
+  });
+}
+
+export function duplicateHeatmapModule(sheet: string, record: Record<string, string>, profile: keyof typeof SW_HEATMAP_PROFILES | null = null,resolved?:HeatmapModule[]) {
+  if (!Object.hasOwn(HEATMAP_FIELDS, sheet)) return null;
+  const config = parseHeatmapConfig(record["Options Config"] ?? "");
+  const modules=resolved??(profile&&sheet==="SW Heatmap"?familySwHeatmap(profile,record,config).modules:heatmapModules(sheet as keyof typeof HEATMAP_FIELDS, record, config));
+  const visible = modules.filter(item => !config.hidden.includes(item.id));
+  const seen: HeatmapModule[] = [];
+  for (const item of visible) {
+    if (seen.some(other => other.id === item.id) || matchingHeatmapModule(seen, item)) return item.label;
+    seen.push(item);
+  }
+  return null;
+}
+
+export function parseHeatmapConfig(value: string): HeatmapConfig {
+  try {
+    const parsed = JSON.parse(value) as Partial<HeatmapConfig>;
+    const hidden = Array.isArray(parsed.hidden)
+      ? parsed.hidden.filter((field): field is string => typeof field === "string")
+      : [];
+    const custom = Array.isArray(parsed.custom)
+      ? parsed.custom.filter((item): item is HeatmapCustomOption =>
+        Boolean(item)
+        && typeof item.id === "string"
+        && typeof item.label === "string",
+      ).map(item => ({ ...item, risk: heatmapRisk(item.risk) }))
+      : [];
+    const order = Array.isArray(parsed.order)
+      ? parsed.order.filter((field): field is string => typeof field === "string")
+      : [];
+    return { hidden, custom, order };
+  } catch {
+    return { hidden: [], custom: [], order: [] };
+  }
+}
+
+export function parseHeatmapComments(value: string): Record<string, string> {
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    return Object.fromEntries(
+      Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+    );
+  } catch {
+    return {};
+  }
+}
 
 export const ISSUE_FIELDS = {
   "HW Issues": ["Schedule", "Key Issue and Risk"],
@@ -97,25 +241,42 @@ export const SCHEDULE_TABLES = {
   "HW Schedule": ["Project", "Status", "Phase", ...HW_MILESTONES, "Owner", ...HW_MILESTONES.map((field) => `${field} CWV`)],
   "SW Schedule": ["Project", ...SW_MILESTONES, ...SW_MILESTONES.map((field) => `${field} CWV`), "Owner", ...SW_REGION_SCHEDULE_FIELDS, ...SW_REGION_LABEL_FIELDS, "Regions Config"],
   "Camera Schedule": ["Project", ...CAMERA_MILESTONES, ...CAMERA_MILESTONES.map((field) => `${field} CWV`), "Owner"],
-  "HW Heatmap": ["Project", ...HW_HEATMAP_FIELDS],
-  "SW Heatmap": ["Project", ...SW_HEATMAP_FIELDS, ...SW_HEATMAP_FIELDS.map((field) => `${field} Label`), "Options Config"],
-  "Camera Heatmap": ["Project", ...CAMERA_HEATMAP_FIELDS],
-  "HW Issues": ["Project", ...issueTableFields(ISSUE_FIELDS["HW Issues"])],
-  "SW Issues": ["Project", ...issueTableFields(ISSUE_FIELDS["SW Issues"])],
-  "Camera Issues": ["Project", ...issueTableFields(ISSUE_FIELDS["Camera Issues"])],
+  "HW Heatmap": ["Project", ...HW_HEATMAP_FIELDS, "Comments Config", ...HW_HEATMAP_FIELDS.map((field) => `${field} Label`), "Options Config"],
+  "SW Heatmap": ["Project", ...SW_HEATMAP_FIELDS, ...SW_HEATMAP_FIELDS.map((field) => `${field} Label`), "Options Config", "Comments Config"],
+  "Camera Heatmap": ["Project", ...CAMERA_HEATMAP_FIELDS, "Comments Config", ...CAMERA_HEATMAP_FIELDS.map((field) => `${field} Label`), "Options Config"],
+  "HW Issues": ["Project", ...issueTableFields(ISSUE_FIELDS["HW Issues"]), "Blocks Config"],
+  "SW Issues": ["Project", ...issueTableFields(ISSUE_FIELDS["SW Issues"]), "Blocks Config"],
+  "Camera Issues": ["Project", ...issueTableFields(ISSUE_FIELDS["Camera Issues"]), "Blocks Config"],
 } as const;
 
 export type ScheduleSheetName = keyof typeof SCHEDULE_TABLES;
+export type StatusHistorySheet = Extract<ScheduleSheetName, `${string} Heatmap` | `${string} Issues`>;
+
+/** Existing HW columns may differ from the legacy defaults. Never relabel data in place. */
+export function existingHardwareHeader(values: unknown[]): string[] {
+  const header = values.map(value => String(value ?? "").trim());
+  if (header[0] !== "Project") throw new Error("HW Schedule 缺少 Project 主键列，请先检查表结构");
+  const fields = header.filter(Boolean);
+  if (new Set(fields).size !== fields.length) throw new Error("HW Schedule 存在重名字段，无法安全定位日期列");
+  return header;
+}
+
 export type ScheduleTablesData = Record<
   ScheduleSheetName,
   Record<string, Record<string, string>>
 >;
 
+export type ProjectPhase = string;
+export type MainSchedule = { version: number; overviewPhase?: ProjectPhase; columns: { id: string; name: string; porField: string; cwvField: string }[] };
 export interface ScheduleDashboardData {
+  heatmapTemplates?:import("./heatmap-standards").HeatmapTemplate[];
+  storageMode?: 'unified';
   projects: string[];
   roadmapProjects: string[];
-  projectMeta: Record<string, { designTeam: string; productFamily: string; launchYear: string }>;
+  projectMeta: Record<string, { designTeam: string; productFamily: string; familyKey?:string; productCategory?:"Phone"|"IoT"|null; launchYear: string }>;
   tables: ScheduleTablesData;
+  mainSchedules?: Record<string, MainSchedule>;
+  overviewStages?: string[];
   canEdit: boolean;
   canEditScopes?: { hw: boolean; sw: boolean; camera: boolean };
   email: string | null;

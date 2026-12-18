@@ -1,5 +1,5 @@
-import ContentPage from "@/components/ContentPage";
+import PrototypeWorkspace from "@/components/PrototypeWorkspace";
 
 export default function PrototypePage() {
-  return <ContentPage groupLabel="Database" title="Prototype" />;
+  return <PrototypeWorkspace />;
 }

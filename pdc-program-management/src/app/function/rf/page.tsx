@@ -1,5 +1,8 @@
-import ContentPage from "@/components/ContentPage";
+import FunctionDataWorkspace from "@/components/FunctionDataWorkspace";
 
 export default function RfPage() {
-  return <ContentPage groupLabel="Function" title="RF" />;
+  return <FunctionDataWorkspace moduleLabel="RF" dataSource="rf" categories={[
+    { id: "rffe", label: "RFFE", sheetTitle: "RFFE" },
+    { id: "data", label: "Celluar/Connectivity", sheetTitle: "RF Data" },
+  ]} />;
 }

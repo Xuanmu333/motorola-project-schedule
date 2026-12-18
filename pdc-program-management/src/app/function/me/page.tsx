@@ -1,5 +1,8 @@
-import ContentPage from "@/components/ContentPage";
+import FunctionDataWorkspace from "@/components/FunctionDataWorkspace";
 
 export default function MePage() {
-  return <ContentPage groupLabel="Function" title="ME" />;
+  return <FunctionDataWorkspace moduleLabel="ME" dataSource="me" categories={[
+    { id: "phone", label: "Phone", sheetTitle: "Phone" },
+    { id: "watch", label: "Watch", sheetTitle: "Watch" },
+  ]} />;
 }

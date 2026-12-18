@@ -1,5 +1,5 @@
-import ContentPage from "@/components/ContentPage";
+import ResourceWorkspace from "@/components/ResourceWorkspace";
 
 export default function ResourcePage() {
-  return <ContentPage groupLabel="Database" title="Resource" />;
+  return <ResourceWorkspace />;
 }

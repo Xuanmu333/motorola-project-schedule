@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { readSchedule, setScheduleCell } from "@/lib/sheets";
 import { requireEditor, requireViewer } from "@/lib/auth-guard";
+import { sheetsErrorResponse } from "@/lib/sheets-error";
 
 export const dynamic = "force-dynamic";
 
@@ -17,11 +18,9 @@ export async function GET(req: Request) {
     const data = await readSchedule(project);
     return NextResponse.json(data);
   } catch (err) {
-    console.error("[api/schedule] GET", err);
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : "读取失败" },
-      { status: 502 },
-    );
+    const failure = sheetsErrorResponse(err, "读取 Schedule 失败");
+    console.error("[api/schedule] GET", failure.error);
+    return NextResponse.json({ error: failure.error }, { status: failure.status });
   }
 }
 

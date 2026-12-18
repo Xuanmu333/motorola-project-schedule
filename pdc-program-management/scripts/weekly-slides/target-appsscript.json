@@ -1,0 +1,15 @@
+{
+  "timeZone": "Asia/Shanghai",
+  "runtimeVersion": "V8",
+  "executionApi": { "access": "MYSELF" },
+  "dependencies": { "enabledAdvancedServices": [
+    { "userSymbol": "Sheets", "version": "v4", "serviceId": "sheets" },
+    { "userSymbol": "Drive", "version": "v3", "serviceId": "drive" },
+    { "userSymbol": "Slides", "version": "v1", "serviceId": "slides" }
+  ] },
+  "oauthScopes": [
+    "https://www.googleapis.com/auth/spreadsheets.readonly",
+    "https://www.googleapis.com/auth/drive",
+    "https://www.googleapis.com/auth/presentations"
+  ]
+}

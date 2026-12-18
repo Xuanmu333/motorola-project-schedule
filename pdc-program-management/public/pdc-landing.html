@@ -217,6 +217,12 @@
     visibility: visible;
     transform: translateX(-50%) translateY(0);
   }
+  .lnd-nav-group.open .lnd-nav-menu::before {
+    content: "";
+    position: absolute;
+    inset: auto 0 100%;
+    height: 10px;
+  }
   .lnd-nav-menu a {
     display: flex;
     align-items: center;
@@ -444,12 +450,17 @@
   .scope-header { display:flex; align-items:center; justify-content:space-between; margin: 8px 0 7px; }
   .scope-header strong { font-size:12.5px; font-weight:600; color:var(--ink-soft); }
   .scope-header span { font-size:11.5px; color:#8A93A6; }
+  .scope-package-tag { color:#53617A; font-size:10px; }
   .scope-grid { display:block; }
   .scope-group { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:2px 10px; border:1px solid rgba(11,18,32,.08); background:#F8FAFD; border-radius:13px; padding:10px; }
   .scope-group-title { margin:0 0 5px; padding:0 3px; font-size:10.5px; font-weight:600; letter-spacing:.08em; text-transform:uppercase; color:#8290A6; }
   .scope-row { display:flex; min-height:34px; align-items:center; justify-content:space-between; gap:8px; border-radius:8px; padding:3px 5px; transition:background .15s ease; }
   .scope-row + .scope-row { margin-top:1px; }
   .scope-row.is-selected { background:#fff; box-shadow:0 1px 4px rgba(11,18,32,.07); }
+  .scope-row.is-granted { background:#F0F3F8; }
+  .scope-row.is-granted .scope-check { cursor:default; }
+  .scope-row.is-granted .scope-permission { opacity:1; }
+  .scope-row.is-granted .scope-permission button:disabled { cursor:default; }
   .scope-check { display:flex !important; min-width:0; flex:1; align-items:center; gap:7px; margin:0 !important; cursor:pointer; }
   .scope-check input { width:14px !important; height:14px; flex:0 0 14px; margin:0 !important; padding:0; accent-color:var(--motorola); }
   .scope-name { min-width:0; white-space:normal; font-size:11.5px; font-weight:500; line-height:1.25; color:#34425B; }
@@ -583,7 +594,7 @@
       <form id="request-form" novalidate>
         <div class="scope-header">
           <strong>Pages &amp; permissions</strong>
-          <span>Select multiple pages and set each permission</span>
+          <span>Select pages or permission packages</span>
         </div>
         <div class="scope-grid" id="request-scopes"></div>
         <div class="request-details-grid">
@@ -729,36 +740,93 @@
     var btnReq = document.getElementById('btn-request');
     if (modal && btnReq) {
       var fallbackPages = [
-        ['roadmap','Roadmap'],['schedule','Schedule'],['schedule-hw','Schedule · HW Status'],['schedule-sw','Schedule · SW Status'],['schedule-camera','Schedule · Camera Status'],['resource','Resource'],['prototype','Prototype'],['development','Development'],['component','Component'],['topic-sharing','Topic Sharing'],['fupan','Fupan'],
-        ['function-me','ME'],['function-bb','BB'],['function-rf','RF'],['function-ant','ANT'],['function-audio','Audio'],['function-se','SE'],
-        ['toolbox-process','Process'],['toolbox-template','Template'],['toolbox-checklist','Checklist'],['toolbox-guidance','Guidance'],['toolbox-big-rule','Big Rule'],['toolbox-others','Others'],
-        ['ai-assistant','AI Assistant']
+        ['new-requirement','New Requirement'],
+        ['roadmap','Roadmap'],['schedule','Product Status · Overview'],['schedule-hw','Product Status · HW Status'],['schedule-sw','Product Status · SW Status'],['schedule-camera','Product Status · Camera Status'],['schedule-all','Schedule'],['resource-pdi-ii','Resource · PDI&II'],['resource-pdiii','Resource · PDIII'],['resource-pdiv','Resource · PDIV'],['prototype','Prototype'],['development','Development'],['project-milestones','Key Project Events'],['manufacture-issue-list','Manufacture Issue List'],['component','Component · Details edit & add'],['nps-tcrr','NPS & TCRR'],['function-tech-exchange','Tech Exchange'],
+        ['function-tpm','TPM Workspace'],['function-project-resource','Project Resource'],['function-odm-reviews','MTR & QBR'],['function-me','ME'],['function-bb','BB'],['function-rf','RF'],['function-ant','ANT'],['function-audio','Audio'],['function-se','SE'],
+        ['toolbox-schedule-generate','Schedule Generator'],['toolbox-automation','TPM Tools']
       ];
       var selectedScopes = {};
+      var selectedPackages = new Map();
+      var currentAccount = '';
+      var grantedPermissions = {};
       var scopesRoot = document.getElementById('request-scopes');
       var requestedPage = new URLSearchParams(window.location.search).get('requestPage');
+      var requestForm = document.getElementById('request-form');
+
+      function refreshScopes() {
+        var email = (requestForm.email.value || '').trim().toLowerCase();
+        var grants = email && email === currentAccount ? grantedPermissions : {};
+        scopesRoot.querySelectorAll('.scope-row[data-page]').forEach(function (row) {
+          var page = row.dataset.page;
+          var grant = grants[page];
+          var canUpgrade = grant === 'view' && !!row.querySelector('[data-permission="edit"]');
+          row.dataset.upgrade = canUpgrade ? 'true' : 'false';
+          if (grant && !(canUpgrade && selectedScopes[page] === 'edit')) delete selectedScopes[page];
+          var permission = selectedScopes[page] || (canUpgrade ? null : grant);
+          var checkbox = row.querySelector('input[type="checkbox"]');
+          checkbox.checked = !!permission;
+          checkbox.disabled = !!grant && !canUpgrade;
+          row.classList.toggle('is-selected', !!permission);
+          row.classList.toggle('is-granted', !!grant && !canUpgrade);
+          row.querySelectorAll('.scope-permission button').forEach(function (button) {
+            button.disabled = !!grant && (!canUpgrade || button.dataset.permission === 'view');
+            button.classList.toggle('is-active', button.dataset.permission === (permission || grant));
+            if (button.dataset.permission === 'edit') button.textContent = canUpgrade ? 'Request Edit' : 'Edit';
+          });
+        });
+      }
+
+      function loadCurrentGrants() {
+        return fetch('/api/me', { credentials: 'same-origin', cache: 'no-store' })
+          .then(function (response) { return response.ok ? response.json() : null; })
+          .then(function (me) {
+            currentAccount = me && me.email ? me.email.toLowerCase() : '';
+            if (currentAccount && !requestForm.email.value) requestForm.email.value = currentAccount;
+            grantedPermissions = me && me.grantedPermissions ? me.grantedPermissions : {};
+            refreshScopes();
+          })
+          .catch(function () { currentAccount = ''; grantedPermissions = {}; refreshScopes(); });
+      }
 
       function setScope(page, permission) {
         var row = scopesRoot.querySelector('[data-page="' + page + '"]');
         if (!row) return;
+        if (row.classList.contains('is-granted')) return;
+        if (page === 'prototype' || page === 'schedule-all' || page === 'manufacture-issue-list' || page === 'nps-tcrr') permission = 'view';
+        if (page === 'function-tpm' || row.dataset.upgrade === 'true') permission = 'edit';
         selectedScopes[page] = permission;
         row.classList.add('is-selected');
         row.querySelector('input[type="checkbox"]').checked = true;
         row.querySelectorAll('.scope-permission button').forEach(function (button) {
           button.classList.toggle('is-active', button.dataset.permission === permission);
         });
+        refreshScopes();
       }
 
-      function renderScopes(pages) {
+      function renderScopes(pages, packages) {
         scopesRoot.innerHTML = '';
         var panel = document.createElement('section');
         panel.className = 'scope-group';
+        (packages || []).forEach(function (pkg) {
+          var row = document.createElement('div');
+          row.className = 'scope-row';
+          row.innerHTML = '<label class="scope-check"><input type="checkbox"><span class="scope-name"></span><span class="scope-package-tag">Package</span></label>';
+          row.querySelector('.scope-name').textContent = pkg.name;
+          row.title = pkg.scopes.map(function (s) { return s.label + ' · ' + s.permission; }).join(' / ');
+          row.querySelector('input').addEventListener('change', function (e) {
+            if (e.target.checked) selectedPackages.set(pkg.id, pkg);
+            else selectedPackages.delete(pkg.id);
+            row.classList.toggle('is-selected', e.target.checked);
+          });
+          panel.appendChild(row);
+        });
         pages.forEach(function (page) {
           var row = document.createElement('div');
           row.className = 'scope-row';
           row.dataset.page = page[0];
           row.innerHTML = '<label class="scope-check"><input type="checkbox"><span class="scope-name"></span></label>' +
-            '<div class="scope-permission"><button type="button" data-permission="view">View</button><button type="button" data-permission="edit">Edit</button></div>';
+            '<div class="scope-permission">' + (page[0] === 'function-tpm' ? '' : '<button type="button" data-permission="view">View</button>') +
+            (page[0] === 'prototype' || page[0] === 'schedule-all' || page[0] === 'manufacture-issue-list' || page[0] === 'nps-tcrr' ? '' : '<button type="button" data-permission="edit">Edit</button>') + '</div>';
           row.querySelector('.scope-name').textContent = page[1];
           row.querySelector('input').addEventListener('change', function (event) {
             if (event.target.checked) setScope(page[0], selectedScopes[page[0]] || 'view');
@@ -766,6 +834,7 @@
               delete selectedScopes[page[0]];
               row.classList.remove('is-selected');
               row.querySelectorAll('.scope-permission button').forEach(function (button) { button.classList.remove('is-active'); });
+              refreshScopes();
             }
           });
           row.querySelectorAll('.scope-permission button').forEach(function (button) {
@@ -774,9 +843,11 @@
           panel.appendChild(row);
         });
         scopesRoot.appendChild(panel);
+        refreshScopes();
         if (requestedPage && scopesRoot.querySelector('[data-page="' + requestedPage + '"]')) {
           setScope(requestedPage, 'view');
           modal.hidden = false;
+          loadCurrentGrants();
         }
       }
 
@@ -786,11 +857,12 @@
           var pages = result.ok && Array.isArray(result.payload.pages)
             ? result.payload.pages.map(function (page) { return [page.id, page.label]; })
             : fallbackPages;
-          renderScopes(pages);
+          renderScopes(pages, result.ok && Array.isArray(result.payload.packages) ? result.payload.packages : []);
         })
         .catch(function () { renderScopes(fallbackPages); });
 
-      btnReq.addEventListener('click', function (e) { e.preventDefault(); modal.hidden = false; });
+      btnReq.addEventListener('click', function (e) { e.preventDefault(); modal.hidden = false; loadCurrentGrants(); });
+      requestForm.email.addEventListener('input', refreshScopes);
       modal.querySelector('.modal-backdrop').addEventListener('click', function () { modal.hidden = true; });
       document.getElementById('modal-close').addEventListener('click', function () { modal.hidden = true; });
       document.getElementById('request-form').addEventListener('submit', function (e) {
@@ -799,18 +871,21 @@
         var status = document.getElementById('modal-status');
         status.className = 'modal-status';
         status.textContent = 'Submitting...';
+        var packages = Array.from(selectedPackages.values(), function (pkg) {
+          return { id: pkg.id, scopes: pkg.scopes.map(function (s) { return {page:s.page, permission:s.permission}; }) };
+        });
         var requests = Object.keys(selectedScopes).map(function (page) {
           return { page: page, permission: selectedScopes[page] };
         });
-        if (!requests.length) {
+        if (!requests.length && !packages.length) {
           status.className = 'modal-status err';
-          status.textContent = 'Select at least one page and permission.';
+          status.textContent = 'Select at least one page or permission package.';
           return;
         }
         var data = {
           name: f.name.value, email: f.email.value,
           department: f.department.value, reason: f.reason.value,
-          requests: requests
+          requests: requests, packages: packages
         };
         fetch('/api/access-requests', {
           method: 'POST',
@@ -821,13 +896,12 @@
           .then(function (res) {
             if (res.ok) {
               status.className = 'modal-status ok';
-              status.textContent = requests.length + ' page request' + (requests.length > 1 ? 's' : '') + ' submitted for review.';
+              status.textContent = res.j.count === 0 ? 'You already have the selected access.' : 'Access request submitted for review.';
               f.reset();
               selectedScopes = {};
-              scopesRoot.querySelectorAll('.scope-row').forEach(function (row) {
-                row.classList.remove('is-selected');
-                row.querySelectorAll('.scope-permission button').forEach(function (button) { button.classList.remove('is-active'); });
-              });
+              selectedPackages.clear();
+              scopesRoot.querySelectorAll('.scope-row.is-selected').forEach(function (row) { row.classList.remove('is-selected'); });
+              refreshScopes();
             } else {
               status.className = 'modal-status err';
               status.textContent = res.j.error || 'Submission failed. Please try again.';
@@ -970,22 +1044,24 @@
 </script>
 
 <script>
-  /* --- 顶部导航:Home / Database / Function / Toolbox / AI Assistant / Admin --- */
+  /* --- 顶部导航:Home / Database / Function / Toolbox / Swift AI / Admin --- */
   (function () {
     var GROUPS = [
       { label: 'Database', items: [
-        { label: 'Roadmap', path: '/roadmap' }, { label: 'Schedule', path: '/schedule' },
-        { label: 'Resource', path: '/resource' }, { label: 'Prototype', path: '/prototype' },
-        { label: 'Development', path: '/development' }, { label: 'Component', path: '/component' },
-        { label: 'Topic Sharing', path: '/topic-sharing' }, { label: 'Fupan', path: '/fupan' } ] },
+        { label: 'Roadmap', path: '/roadmap' }, { label: 'Product Status', path: '/schedule' },
+        { label: 'Schedule', path: '/schedule-all' }, { label: 'Resource', path: '/resource' }, { label: 'Prototype', path: '/prototype' },
+        { label: 'Development', path: '/development' },
+        { label: 'Manufacture Issue List', path: '/manufacture-issue-list' }, { label: 'Component', path: '/component' },
+        { label: 'NPS & TCRR', path: '/nps-tcrr' },
+        { label: 'Tech Exchange', path: '/function/tpm/tech-exchange' } ] },
       { label: 'Function', items: [
+        { label: 'TPM', path: '/function/tpm' },
         { label: 'ME', path: '/function/me' }, { label: 'BB', path: '/function/bb' },
         { label: 'RF', path: '/function/rf' }, { label: 'ANT', path: '/function/ant' },
         { label: 'Audio', path: '/function/audio' }, { label: 'SE', path: '/function/se' } ] },
       { label: 'Toolbox', items: [
-        { label: 'Process', path: '/toolbox/process' }, { label: 'Template', path: '/toolbox/template' },
-        { label: 'Checklist', path: '/toolbox/checklist' }, { label: 'Guidance', path: '/toolbox/guidance' },
-        { label: 'Big Rule', path: '/toolbox/big-rule' }, { label: 'Others', path: '/toolbox/others' } ] },
+        { label: 'Schedule Generator', path: '/toolbox/schedule-generate' },
+        { label: 'TPM Tools', path: '/toolbox/automation' } ] },
     ];
     var container = document.getElementById('lnd-nav-groups');
     if (!container) return;
@@ -1000,6 +1076,7 @@
       btn.textContent = g.label;
       var menu = document.createElement('div');
       menu.className = 'lnd-nav-menu';
+      if (g.label === 'Function') menu.id = 'landing-function-menu';
       g.items.forEach(function (it) {
         var a = document.createElement('a');
         a.href = it.path;
@@ -1028,17 +1105,28 @@
     }
     groups.forEach(function (g) {
       var btn = g.querySelector('.lnd-nav-btn');
+      var openedByHover = false;
       btn.addEventListener('click', function () {
-        var isOpen = g.classList.contains('open');
+        var close = g.classList.contains('open') && !openedByHover;
         closeAll();
-        if (!isOpen) g.classList.add('open');
+        if (!close) g.classList.add('open');
+        openedByHover = false;
       });
-      g.addEventListener('mouseenter', function () { closeAll(); g.classList.add('open'); });
-      g.addEventListener('mouseleave', function () { g.classList.remove('open'); });
-      g.addEventListener('mouseenter', function () { movePill(btn); });
+      g.addEventListener('pointerenter', function (event) {
+        if (event.pointerType !== 'mouse') return;
+        if (!g.classList.contains('open')) {
+          closeAll();
+          g.classList.add('open');
+          openedByHover = true;
+        }
+        movePill(btn);
+      });
+      g.addEventListener('pointerleave', function (event) {
+        if (event.pointerType === 'mouse') g.classList.remove('open');
+      });
     });
     if (home) home.addEventListener('mouseenter', function () { closeAll(); movePill(home); });
-    container.addEventListener('mouseleave', function () { closeAll(); restorePill(); });
+    container.addEventListener('pointerleave', function (event) { if (event.pointerType === 'mouse') { closeAll(); restorePill(); } });
     document.addEventListener('mousedown', function (e) {
       if (!container.contains(e.target)) closeAll();
     });
@@ -1048,14 +1136,17 @@
     function bindAuxHover(item) {
       item.addEventListener('mouseenter', function () { closeAll(); movePill(item); });
     }
-    function addAdmin(role) {
-      if (role !== 'admin' && role !== 'super_admin') return;
+    function addAdmin() {
       var admin = document.createElement('a');
       admin.className = 'lnd-nav-btn';
       admin.href = '/admin';
       admin.textContent = 'Admin';
       bindAuxHover(admin);
       container.appendChild(admin);
+      return admin;
+    }
+    function loadAdminBadge(admin, canAdmin) {
+      if (canAdmin !== true) return;
       fetch('/api/admin/access-requests', { credentials: 'same-origin', cache: 'no-store' })
         .then(function (response) { return response.ok ? response.json() : null; })
         .then(function (payload) {
@@ -1070,28 +1161,23 @@
         })
         .catch(function () {});
     }
-    function addAiAssistant() {
+    function addSwiftAi() {
       var ai = document.createElement('a');
       ai.href = '/ai-assistant';
+      ai.target = '_blank';
+      ai.rel = 'noopener noreferrer';
       ai.className = 'lnd-nav-btn';
-      ai.textContent = 'AI Assistant';
+      ai.textContent = 'Swift AI';
       bindAuxHover(ai);
       container.appendChild(ai);
     }
-    addAiAssistant();
-    (function addAnalyzer() {
-      var analyzer = document.createElement('a');
-      analyzer.href = '/analyzer';
-      analyzer.className = 'lnd-nav-btn';
-      analyzer.textContent = 'Analyzer';
-      bindAuxHover(analyzer);
-      container.appendChild(analyzer);
-    })();
+    addSwiftAi();
+    var admin = addAdmin();
     fetch('/api/me', { credentials: 'same-origin', cache: 'no-store' })
       .then(function (response) { return response.ok ? response.json() : null; })
       .then(function (me) {
         if (!me) return;
-        addAdmin(me.role);
+        loadAdminBadge(admin, me.canAdmin);
         requestAnimationFrame(restorePill);
       })
       .catch(function () {});

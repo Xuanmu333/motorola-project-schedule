@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
-import { appendAccessRequests } from "@/lib/access-approval";
-import { isAccessPageId, type AccessPermission } from "@/lib/access-pages";
+import { appendAccessRequests, getAccessProfile, listPermissionPackages, permissionFor } from "@/lib/access-approval";
+import { validPackageScopes } from "@/lib/approval-packages";
+import { isAccessPageId, availablePermissions, type AccessPermission } from "@/lib/access-pages";
 
 export const dynamic = "force-dynamic";
 
@@ -42,7 +43,8 @@ export async function POST(req: Request) {
   let body: {
     name?: string; email?: string; department?: string; reason?: string;
     page?: string; permission?: string;
-    requests?: Array<{ page?: string; permission?: string }>;
+    requests?: Array<{ page?: string; permission?: string }>; packageId?: string;
+    packages?: Array<{ id: string; scopes: unknown }>;
   };
   try {
     body = await req.json();
@@ -74,10 +76,15 @@ export async function POST(req: Request) {
   if (department.length > 100) {
     return NextResponse.json({ error: "部门信息过长" }, { status: 400 });
   }
-  if (requestedScopes.length < 1 || requestedScopes.length > 20) {
+  const packages = body.packageId !== undefined ? [{id: body.packageId, scopes: requestedScopes}] : body.packages ?? [];
+  const pages = body.packageId !== undefined ? [] : requestedScopes;
+  if (!Array.isArray(packages) || packages.some(p => !p || typeof p.id !== "string" || !p.id || !validPackageScopes(p.scopes)) ||
+      new Set(packages.map(p => p.id)).size !== packages.length)
+    return NextResponse.json({ error: "Invalid package request." }, { status: 400 });
+  if ((!pages.length && !packages.length) || pages.length > 20) {
     return NextResponse.json({ error: "请选择 1–20 个页面" }, { status: 400 });
   }
-  const normalizedScopes = requestedScopes.map((scope) => ({
+  const normalizedScopes = pages.map((scope) => ({
     page: scope.page?.trim() ?? "",
     permission: scope.permission?.trim().toLowerCase() as AccessPermission,
   }));
@@ -87,13 +94,35 @@ export async function POST(req: Request) {
   if (normalizedScopes.some((scope) => scope.permission !== "view" && scope.permission !== "edit")) {
     return NextResponse.json({ error: "请选择访问或编辑权限" }, { status: 400 });
   }
+  if (normalizedScopes.some((scope) => !availablePermissions(scope.page).includes(scope.permission))) {
+    return NextResponse.json({ error: "该页面不支持所选权限" }, { status: 400 });
+  }
   if (new Set(normalizedScopes.map((scope) => scope.page)).size !== normalizedScopes.length) {
     return NextResponse.json({ error: "同一页面不能重复申请" }, { status: 400 });
   }
 
   try {
-    await appendAccessRequests(normalizedScopes.map((scope) => ({ name, email, department, reason, ...scope })));
-    return NextResponse.json({ ok: true, count: normalizedScopes.length });
+    const rows = new Map(normalizedScopes.map(s => [s.page, { ...s, reason }]));
+    if (packages.length) {
+      const catalog = await listPermissionPackages();
+      for (const selection of packages) {
+        const pkg = catalog.find(p => p.id === selection.id && p.published);
+        const scopes = selection.scopes;
+        if (!pkg || !validPackageScopes(scopes) || scopes.length !== pkg.scopes.length ||
+            !pkg.scopes.every(s => scopes.some(r => r.page === s.page && r.permission === s.permission)))
+          return NextResponse.json({ error: "This package changed or is no longer available. Refresh and review it again." }, { status: 409 });
+        for (const s of pkg.scopes) {
+          if (rows.get(s.page)?.permission !== "edit") rows.set(s.page, { ...s, reason: `[${pkg.name}] ${reason}` });
+        }
+      }
+      const profile = await getAccessProfile(email);
+      for (const s of rows.values()) {
+        const held = permissionFor(profile, s.page);
+        if (held === "edit" || held === s.permission) rows.delete(s.page);
+      }
+    }
+    await appendAccessRequests(Array.from(rows.values(), s => ({ name, email, department, ...s })));
+    return NextResponse.json({ ok: true, count: rows.size });
   } catch (err) {
     console.error("[api/access-requests] POST", err);
     // 不向客户端泄漏底层错误(可能含表 ID/范围等内部信息)

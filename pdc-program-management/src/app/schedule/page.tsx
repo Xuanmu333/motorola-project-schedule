@@ -1,19 +1,19 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import { fuzzyProjectMatch } from "@/lib/roadmap-projects";
+import { createWorkspaceReads, WorkspaceReadsContext } from "@/lib/workspace-reads";
+
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion, Reorder, useReducedMotion } from "framer-motion";
 import {
-  CalendarBlank,
-  CaretDown,
-  CaretLeft,
-  CaretRight,
+  ChatCircleText,
   Check,
   CheckCircle,
+  DotsSixVertical,
   ArrowsInSimple,
   ArrowsLeftRight,
   ArrowsOutSimple,
-  LinkSimple,
   MagnifyingGlass,
   PencilSimple,
   Plus,
@@ -22,48 +22,70 @@ import {
   X,
 } from "@phosphor-icons/react";
 import {
-  CAMERA_MILESTONES,
-  CAMERA_HEATMAP_GROUPS,
-  HW_MILESTONES,
   ISSUE_FIELDS,
-  PROJECT_PHASES,
   SCHEDULE_TABLES,
-  SW_MILESTONES,
+  duplicateHeatmapModule,
+  heatmapModules,
+  matchingHeatmapModule,
+  newProjectHeatmapId,
+  heatmapRisk,
+  heatmapRiskStyle,
+  parseHeatmapComments,
+  parseHeatmapConfig,
+  type HeatmapConfig,
   type RiskLevel,
   type ScheduleDashboardData,
   type ScheduleSheetName,
 } from "@/lib/schedule-dashboard";
+import AppleSelect from "@/components/AppleSelect";
+import ApplePopover from "@/components/ApplePopover";
+import AppleDatePicker from "@/components/AppleDatePicker";
+import IssueEditor from "@/components/IssueEditor";
+import ScheduleOverviewWorkspace from "@/components/ScheduleOverviewWorkspace";
+import ProjectAltDvt from "@/components/ProjectAltDvt";
+import ProjectFty from "@/components/ProjectFty";
+import ProjectDart from "@/components/ProjectDart";
+import ProjectStatusSchedule, { type ProjectScheduleHandle } from "@/components/ProjectStatusSchedule";
+import { COMPLETED_PROJECT, overviewProjectGroups } from "@/lib/project-overview-phase";
+import { heatmapDisplayLabel, hasBlankHeatmapLabel } from "@/lib/sw-heatmap-labels";
+import { hasBlankIssueBlockTitle, issueBlocks, parseIssueBlocksConfig, type IssueBlocksConfig } from "@/lib/issue-blocks";
+import { currentStatusWeek, hasStatusRecord, isNewStatusReport, isStatusWeek, latestStatusWeek, savedStatusWeeks, statusVersionRecord, statusWeekLabel, statusWeekNumber, statusWeekStart } from "@/lib/status-week";
+import { createReadCache } from "@/lib/read-cache";
+import { moveHeatmapField, orderHeatmapFields } from "@/lib/heatmap-order";
+import { swHeatmapProfile } from "@/lib/schedule-product-category";
+import {heatmapScope,resolveHeatmap,storedHeatmapConfig} from "@/lib/heatmap-standards";
+
+type ProjectStatusRead = { versions: Record<string, Record<string, Record<string, string>>>; tables: ScheduleDashboardData["tables"] };
+const overviewUrl = "/api/schedule-dashboard?view=overview";
 
 type Workspace =
   | "overview"
+  | "scheduleOverview"
   | "schedules"
   | "heatmaps"
   | "briefs"
   | "review360"
   | "esg"
+  | "fty"
   | "altDvt"
+  | "edart"
   | "lotX"
   | "performance"
   | "titc";
 type IssueSheet = keyof typeof ISSUE_FIELDS;
 type DomainWorkspace = "schedules" | "heatmaps" | "briefs";
-type IssueTextStyle = { color: string; size: number; bold: boolean };
 type ProjectStatusValue = "" | "on_track" | "middle_risk" | "high_risk";
 type PendingEdit = { sheet: ScheduleSheetName; project: string; field: string; value: string };
-type SwHeatmapCustomOption = { id: string; label: string; risk: RiskLevel };
-type SwHeatmapConfig = { hidden: string[]; custom: SwHeatmapCustomOption[] };
+const statusKey = (sheet: ScheduleSheetName, project: string) => JSON.stringify([sheet, project]);
+const statusDraftKey = (sheet: ScheduleSheetName, project: string, week: string) => JSON.stringify([sheet, project, week]);
 
-const PROJECT_DRAG_TYPE = "application/x-pdc-project";
 const STATUS_DRAG_TYPE = "application/x-pdc-status";
+const HEATMAP_DRAG_TYPE = "application/x-pdc-heatmap-card";
+const HEATMAP_RISK_DRAG_TYPE = "application/x-pdc-heatmap-risk";
+const HEATMAP_RISK_ORDER = [null, "low", "middle", "high"] as const;
 const NOT_STARTED_DRAG_VALUE = "__not_started__";
 const COMPARE_ALL = "__all__";
 const COMPARE_UNCATEGORIZED = "__uncategorized__";
-
-const RISK_STYLE: Record<RiskLevel, { label: string; color: string; tint: string }> = {
-  low: { label: "Low risk", color: "#28A96B", tint: "#EAF8F0" },
-  middle: { label: "Middle risk", color: "#E9A23B", tint: "#FFF5DC" },
-  high: { label: "High risk", color: "#E25151", tint: "#FFE9E7" },
-};
 
 const REFERENCE_LINKS: Record<string, string> = {
   CTS: "https://docs.google.com/presentation/d/1hM51rbvRBOEGmw38eMTTdSQBYw-c_FAkT0cJ9KLPGZw/edit#slide=id.g37b056ec8cb_0_14",
@@ -77,15 +99,18 @@ const workspaceItems: { key: Workspace; label: string; description: string }[] =
 ];
 
 const projectWorkspaceItems: { key: Exclude<Workspace, "overview">; label: string; placeholder?: boolean }[] = [
+  { key: "scheduleOverview", label: "Schedule overview" },
   { key: "schedules", label: "HW Status" },
   { key: "heatmaps", label: "SW Status" },
   { key: "briefs", label: "Camera Status" },
+  { key: "fty", label: "FTY" },
+  { key: "titc", label: "TITC" },
+  { key: "altDvt", label: "ALT/DVT Summary" },
+  { key: "edart", label: "eDart/iDart" },
   { key: "review360", label: "360° Review Status", placeholder: true },
   { key: "esg", label: "ESG", placeholder: true },
-  { key: "altDvt", label: "ALT/DVT Summary", placeholder: true },
   { key: "lotX", label: "Lot X", placeholder: true },
   { key: "performance", label: "Performance Card", placeholder: true },
-  { key: "titc", label: "TITC", placeholder: true },
 ];
 
 const DOMAIN_CONFIG: Record<DomainWorkspace, {
@@ -99,108 +124,12 @@ const DOMAIN_CONFIG: Record<DomainWorkspace, {
   briefs: { label: "Camera", schedule: "Camera Schedule", heatmap: "Camera Heatmap", issues: "Camera Issues" },
 };
 
-const DOMAIN_MILESTONES: Record<DomainWorkspace, readonly string[]> = {
-  schedules: HW_MILESTONES,
-  heatmaps: SW_MILESTONES,
-  briefs: CAMERA_MILESTONES,
-};
-
-const DEFAULT_ISSUE_STYLE: IssueTextStyle = { color: "#33415C", size: 13, bold: false };
-const SW_REGIONS = ["ROW", "NA", "PRC", "JP"] as const;
-const ISSUE_COLORS = [
-  "#111111", "#3F3F46", "#71717A", "#A1A1AA", "#D4D4D8", "#F4F4F5", "#FFFFFF",
-  "#B42318", "#DC2626", "#F97316", "#F59E0B", "#A3E635", "#22C55E", "#2DD4BF", "#38BDF8", "#2563EB", "#4F46E5", "#7C3AED", "#C026D3",
-  "#7F1D1D", "#9A3412", "#854D0E", "#3F6212", "#166534", "#115E59", "#075985", "#1E3A8A", "#312E81", "#581C87", "#701A75",
-  "#FCA5A5", "#FDBA74", "#FDE68A", "#BEF264", "#86EFAC", "#99F6E4", "#7DD3FC", "#93C5FD", "#A5B4FC", "#C4B5FD", "#F0ABFC",
-  "#9F1239", "#C2410C", "#A16207", "#4D7C0F", "#15803D", "#0F766E", "#0369A1", "#1D4ED8", "#4338CA", "#6D28D9", "#A21CAF",
-] as const;
-
-const ISSUE_LINK_PATTERN = /\[([^\]]+)\]\((https?:\/\/[^)\s]+|mailto:[^)\s]+)\)/g;
-const ISSUE_LINK_TEST = /\[([^\]]+)\]\((https?:\/\/[^)\s]+|mailto:[^)\s]+)\)/;
-
-function normalizeIssueLink(value: string): string | null {
-  const candidate = value.trim();
-  if (!candidate) return null;
-  const normalized = /^(https?:\/\/|mailto:)/i.test(candidate) ? candidate : `https://${candidate}`;
-  try {
-    const parsed = new URL(normalized);
-    return ["http:", "https:", "mailto:"].includes(parsed.protocol) ? normalized : null;
-  } catch {
-    return null;
-  }
-}
-
-function issueTextWithLinks(value: string) {
-  const parts = [];
-  let cursor = 0;
-  for (const match of value.matchAll(ISSUE_LINK_PATTERN)) {
-    const index = match.index ?? 0;
-    if (index > cursor) parts.push(value.slice(cursor, index));
-    parts.push(
-      <a
-        key={`${index}:${match[2]}`}
-        href={match[2]}
-        target="_blank"
-        rel="noreferrer"
-        className="font-semibold text-[#0066FF] underline decoration-[#0066FF]/35 underline-offset-2"
-      >
-        {match[1]}
-      </a>,
-    );
-    cursor = index + match[0].length;
-  }
-  if (cursor < value.length) parts.push(value.slice(cursor));
-  return parts;
-}
-
-function parseSwRegions(value: string): Array<(typeof SW_REGIONS)[number]> {
-  try {
-    const parsed = JSON.parse(value) as unknown;
-    if (!Array.isArray(parsed)) return [];
-    return SW_REGIONS.filter((region) => parsed.includes(region));
-  } catch {
-    return [];
-  }
-}
-
-function parseSwHeatmapConfig(value: string): SwHeatmapConfig {
-  try {
-    const parsed = JSON.parse(value) as Partial<SwHeatmapConfig>;
-    const hidden = Array.isArray(parsed.hidden)
-      ? parsed.hidden.filter((field): field is string => typeof field === "string")
-      : [];
-    const custom = Array.isArray(parsed.custom)
-      ? parsed.custom.filter((item): item is SwHeatmapCustomOption =>
-        Boolean(item)
-        && typeof item.id === "string"
-        && typeof item.label === "string"
-        && ["low", "middle", "high"].includes(item.risk),
-      )
-      : [];
-    return { hidden, custom };
-  } catch {
-    return { hidden: [], custom: [] };
-  }
-}
-
-function parseIssueStyle(value: string): IssueTextStyle {
-  try {
-    const parsed = JSON.parse(value) as Partial<IssueTextStyle>;
-    return {
-      color: typeof parsed.color === "string" ? parsed.color : DEFAULT_ISSUE_STYLE.color,
-      size: typeof parsed.size === "number" && parsed.size >= 11 && parsed.size <= 24 ? parsed.size : DEFAULT_ISSUE_STYLE.size,
-      bold: parsed.bold === true,
-    };
-  } catch {
-    return DEFAULT_ISSUE_STYLE;
-  }
-}
 
 const HEALTH_ITEMS = [
   { label: "On Track", status: "on_track", stat: "onTrack", icon: CheckCircle, color: "#1FA76A", tint: "#E5F7EE" },
   { label: "Middle Risk", status: "middle_risk", stat: "middleRisk", icon: Warning, color: "#E5A12B", tint: "#FFF3D9" },
   { label: "High Risk", status: "high_risk", stat: "highRisk", icon: Warning, color: "#E54865", tint: "#FFE8EE" },
-  { label: "Evaluation", status: "", stat: "notStarted", icon: CheckCircle, color: "#748196", tint: "#F0F3F6" },
+  { label: "Early Stage", status: "", stat: "notStarted", icon: CheckCircle, color: "#748196", tint: "#F0F3F6" },
 ] as const;
 
 const PROJECT_STATUS_STYLE: Record<ProjectStatusValue, { color: string; tint: string; border: string }> = {
@@ -210,40 +139,6 @@ const PROJECT_STATUS_STYLE: Record<ProjectStatusValue, { color: string; tint: st
   high_risk: { color: "#E54865", tint: "#FFF1F4", border: "rgba(229,72,101,0.34)" },
 };
 
-function fuzzyProjectMatch(project: string, query: string): boolean {
-  const normalizedProject = project.toLowerCase();
-  const normalizedQuery = query.trim().toLowerCase();
-  if (!normalizedQuery || normalizedProject.includes(normalizedQuery)) return true;
-  let queryIndex = 0;
-  for (const character of normalizedProject) {
-    if (character === normalizedQuery[queryIndex]) queryIndex += 1;
-    if (queryIndex === normalizedQuery.length) return true;
-  }
-  return false;
-}
-
-function ProjectPill({ project, canEdit, onStart, onOpen }: { project: string; canEdit: boolean; onStart: (project: string) => void; onOpen: (project: string) => void }) {
-  return (
-    <div
-      draggable={canEdit}
-      onDragStart={(event) => {
-        event.dataTransfer.effectAllowed = "move";
-        event.dataTransfer.setData(PROJECT_DRAG_TYPE, project);
-        event.dataTransfer.setData("text/plain", project);
-        onStart(project);
-      }}
-      onClick={() => onOpen(project)}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" || event.key === " ") onOpen(project);
-      }}
-      role="button"
-      tabIndex={0}
-      className={`group flex items-center justify-between gap-3 rounded-xl border border-black/[0.07] bg-white px-3 py-2.5 text-[12.5px] font-medium text-[#26344E] shadow-[0_6px_16px_-14px_rgba(11,18,32,0.45)] transition-transform hover:-translate-y-px ${canEdit ? "cursor-grab active:cursor-grabbing" : "cursor-pointer"}`}
-    >
-      <span className="truncate">{project}</span>
-    </div>
-  );
-}
 
 function StageProjectCard({
   project,
@@ -251,8 +146,6 @@ function StageProjectCard({
   owner,
   status,
   canEdit,
-  showComplete,
-  onStart,
   onOpen,
   onStatusDrop,
   onComplete,
@@ -262,22 +155,13 @@ function StageProjectCard({
   owner?: string;
   status: ProjectStatusValue;
   canEdit: boolean;
-  showComplete?: boolean;
-  onStart: (project: string) => void;
   onOpen: (project: string) => void;
   onStatusDrop: (project: string, status: ProjectStatusValue) => void;
-  onComplete?: (project: string) => void;
+  onComplete: (project: string) => void;
 }) {
   const statusStyle = PROJECT_STATUS_STYLE[status] ?? PROJECT_STATUS_STYLE[""];
   return (
     <div
-      draggable={canEdit}
-      onDragStart={(event) => {
-        event.dataTransfer.effectAllowed = "move";
-        event.dataTransfer.setData(PROJECT_DRAG_TYPE, project);
-        event.dataTransfer.setData("text/plain", project);
-        onStart(project);
-      }}
       onDragOver={(event) => {
         if (!canEdit || !event.dataTransfer.types.includes(STATUS_DRAG_TYPE)) return;
         event.preventDefault();
@@ -285,6 +169,7 @@ function StageProjectCard({
         event.dataTransfer.dropEffect = "copy";
       }}
       onDrop={(event) => {
+        if (!canEdit) return;
         const rawStatus = event.dataTransfer.getData(STATUS_DRAG_TYPE);
         if (!rawStatus) return;
         event.preventDefault();
@@ -308,261 +193,161 @@ function StageProjectCard({
       <p className="mt-1.5 truncate text-[9.5px] text-[#8792A5]">
         Owner&nbsp;&nbsp; <span className="font-medium text-[#4B5870]">{owner || "Not assigned"}</span>
       </p>
-      {showComplete && onComplete && (
-        <button
-          type="button"
-          onClick={(event) => {
-            event.stopPropagation();
-            onComplete(project);
-          }}
-          onPointerDown={(event) => event.stopPropagation()}
-          className="mt-2.5 flex h-7 w-full items-center justify-center gap-1.5 rounded-lg border border-[#1FA76A]/20 bg-[#E5F7EE] text-[10px] font-semibold text-[#167A50] transition-colors hover:bg-[#D8F2E6] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1FA76A]/25"
-        >
-          <Check size={12} weight="bold" aria-hidden="true" />
-          Complete
-        </button>
-      )}
+      {canEdit && <button type="button" onKeyDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); onComplete(project); }} className="mt-2.5 flex h-7 w-full items-center justify-center gap-1.5 rounded-lg border border-[#1FA76A]/20 bg-[#E5F7EE] text-[10px] font-semibold text-[#167A50] hover:bg-[#D8F2E6] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1FA76A]/25"><Check size={12} weight="bold" />Complete</button>}
     </div>
   );
 }
 
-function parseScheduleDate(value: string): Date | null {
-  const trimmed = value.trim();
-  if (!trimmed) return null;
-  const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(trimmed);
-  const slash = /^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/.exec(trimmed);
-  if (iso) return new Date(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]));
-  if (slash) {
-    const shortYear = Number(slash[3]);
-    const year = slash[3].length === 2 ? 2000 + shortYear : shortYear;
-    return new Date(year, Number(slash[1]) - 1, Number(slash[2]));
-  }
-  const parsed = new Date(trimmed);
-  return Number.isNaN(parsed.getTime()) ? null : parsed;
-}
-
-function scheduleGap(porValue: string, cwvValue: string): number | null {
-  const por = parseScheduleDate(porValue);
-  const cwv = parseScheduleDate(cwvValue);
-  if (!por || !cwv) return null;
-  const millisecondsPerDay = 24 * 60 * 60 * 1000;
-  return Math.round((por.getTime() - cwv.getTime()) / millisecondsPerDay);
-}
-
-function scheduleField(milestone: string, row: "POR" | "CWV", region?: (typeof SW_REGIONS)[number]): string {
-  if (!region || region === "ROW") return row === "POR" ? milestone : `${milestone} CWV`;
-  return `${milestone} ${region} ${row}`;
-}
-
-function ScheduleDateInput({
-  value,
-  disabled,
-  onChange,
-}: {
-  value: string;
-  disabled: boolean;
-  onChange: (value: string) => void;
+function StatusWeekControl({ week, currentWeek, versions, disabled, pending, onChange }: {
+  week: string; currentWeek: string; versions: Record<string, Record<string, string>>;
+  disabled: boolean; pending: boolean; onChange: (week: string) => void;
 }) {
-  const selectedDate = parseScheduleDate(value);
-  const [open, setOpen] = useState(false);
-  const [month, setMonth] = useState(() => selectedDate ?? new Date());
-  const [position, setPosition] = useState({ left: 0, top: 0 });
-  const buttonRef = useRef<HTMLButtonElement>(null);
-  const popoverRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const button = buttonRef.current;
-    if (!button) return;
-    const rect = button.getBoundingClientRect();
-    const width = 286;
-    const height = 340;
-    const left = Math.min(Math.max(12, rect.left + rect.width / 2 - width / 2), window.innerWidth - width - 12);
-    const below = rect.bottom + 8;
-    const top = below + height <= window.innerHeight - 12 ? below : Math.max(12, rect.top - height - 8);
-    setPosition({ left, top });
-
-    function dismiss(event: PointerEvent) {
-      const target = event.target as Node;
-      if (!buttonRef.current?.contains(target) && !popoverRef.current?.contains(target)) setOpen(false);
-    }
-    function closeOnEscape(event: KeyboardEvent) {
-      if (event.key === "Escape") setOpen(false);
-    }
-    function closeOnViewportChange() {
-      setOpen(false);
-    }
-    document.addEventListener("pointerdown", dismiss);
-    document.addEventListener("keydown", closeOnEscape);
-    window.addEventListener("resize", closeOnViewportChange);
-    window.addEventListener("scroll", closeOnViewportChange, true);
-    return () => {
-      document.removeEventListener("pointerdown", dismiss);
-      document.removeEventListener("keydown", closeOnEscape);
-      window.removeEventListener("resize", closeOnViewportChange);
-      window.removeEventListener("scroll", closeOnViewportChange, true);
-    };
-  }, [open]);
-
-  const year = month.getFullYear();
-  const monthIndex = month.getMonth();
-  const firstDay = new Date(year, monthIndex, 1);
-  const startOffset = (firstDay.getDay() + 6) % 7;
-  const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
-  const daysInPreviousMonth = new Date(year, monthIndex, 0).getDate();
-  const calendarDays = Array.from({ length: 42 }, (_, index) => {
-    const dayNumber = index - startOffset + 1;
-    if (dayNumber < 1) return new Date(year, monthIndex - 1, daysInPreviousMonth + dayNumber);
-    if (dayNumber > daysInMonth) return new Date(year, monthIndex + 1, dayNumber - daysInMonth);
-    return new Date(year, monthIndex, dayNumber);
-  });
-
-  function commitDate(date: Date) {
-    const next = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-    onChange(next);
-    setMonth(date);
-    setOpen(false);
-  }
-
-  const displayValue = selectedDate
-    ? `${String(selectedDate.getMonth() + 1).padStart(2, "0")} / ${String(selectedDate.getDate()).padStart(2, "0")} / ${selectedDate.getFullYear()}`
-    : "";
-
-  return (
-    <>
-      <button
-        ref={buttonRef}
-        type="button"
-        disabled={disabled}
-        aria-label={displayValue ? `Schedule date ${displayValue}` : "Choose schedule date"}
-        aria-expanded={open}
-        onClick={(event) => {
-          if (disabled) return;
-          const rect = event.currentTarget.getBoundingClientRect();
-          const width = 286;
-          const height = 340;
-          setPosition({
-            left: Math.min(Math.max(12, rect.left + rect.width / 2 - width / 2), window.innerWidth - width - 12),
-            top: rect.bottom + 8 + height <= window.innerHeight - 12 ? rect.bottom + 8 : Math.max(12, rect.top - height - 8),
-          });
-          setMonth(selectedDate ?? new Date());
-          setOpen((current) => !current);
-        }}
-        className="group relative flex h-10 w-full min-w-[132px] items-center justify-center rounded-lg px-6 text-center text-[11px] font-medium tabular-nums text-[#26344E] outline-none transition-[background-color,transform] hover:bg-[#F2F6FC] active:scale-[0.98] disabled:cursor-default disabled:bg-transparent"
-      >
-        <span className="block w-full text-center">{displayValue}</span>
-        {!disabled && <CalendarBlank size={14} className="absolute right-2.5 text-[#8794AA] opacity-0 transition-opacity group-hover:opacity-100" aria-hidden="true" />}
-      </button>
-      {typeof document !== "undefined" && createPortal(
-        <AnimatePresence>
-          {open && (
-            <motion.div
-              ref={popoverRef}
-              initial={{ opacity: 0, scale: 0.96, y: -6, filter: "blur(5px)" }}
-              animate={{ opacity: 1, scale: 1, y: 0, filter: "blur(0px)" }}
-              exit={{ opacity: 0, scale: 0.97, y: -4, filter: "blur(4px)" }}
-              transition={{ type: "spring", bounce: 0, duration: 0.28 }}
-              style={{ left: position.left, top: position.top, transformOrigin: "top center" }}
-              className="fixed z-[100] w-[286px] rounded-[22px] border border-white/80 bg-white/90 p-3 shadow-[0_28px_80px_-24px_rgba(11,18,32,0.42)] backdrop-blur-2xl"
-            >
-              <div className="flex items-center justify-between px-1 pb-2">
-                <p className="text-[13px] font-semibold tracking-[-0.01em] text-[#172033]">{year}年{monthIndex + 1}月</p>
-                <div className="flex gap-1">
-                  {[{ icon: CaretLeft, delta: -1, label: "Previous month" }, { icon: CaretRight, delta: 1, label: "Next month" }].map(({ icon: Icon, delta, label }) => (
-                    <button key={label} type="button" aria-label={label} onClick={() => setMonth(new Date(year, monthIndex + delta, 1))} className="grid h-8 w-8 place-items-center rounded-full text-[#526078] transition-colors hover:bg-black/[0.055] active:scale-[0.94]">
-                      <Icon size={15} weight="bold" aria-hidden="true" />
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <div className="grid grid-cols-7 px-0.5 text-center text-[10px] font-medium text-[#8A97AA]">
-                {['一', '二', '三', '四', '五', '六', '日'].map((day) => <span key={day} className="py-1.5">{day}</span>)}
-              </div>
-              <div className="grid grid-cols-7 gap-0.5">
-                {calendarDays.map((date) => {
-                  const inMonth = date.getMonth() === monthIndex;
-                  const selected = selectedDate?.toDateString() === date.toDateString();
-                  const today = new Date().toDateString() === date.toDateString();
-                  return (
-                    <button
-                      key={date.toISOString()}
-                      type="button"
-                      onClick={() => commitDate(date)}
-                      className={`relative grid h-8 w-8 place-items-center justify-self-center rounded-full text-[11px] font-medium transition-[background-color,color,transform] active:scale-[0.9] ${selected ? "bg-[#0066FF] text-white shadow-[0_6px_14px_-7px_rgba(0,102,255,0.85)]" : inMonth ? "text-[#26344E] hover:bg-black/[0.055]" : "text-[#B4BDCB] hover:bg-black/[0.035]"}`}
-                    >
-                      {date.getDate()}
-                      {today && !selected && <span className="absolute bottom-0.5 h-1 w-1 rounded-full bg-[#0066FF]" />}
-                    </button>
-                  );
-                })}
-              </div>
-              <div className="mt-2 flex items-center justify-between border-t border-black/[0.06] px-1 pt-2">
-                <button type="button" onClick={() => { onChange(""); setOpen(false); }} className="rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-[#68768C] hover:bg-black/[0.045] active:scale-[0.97]">Clear</button>
-                <button type="button" onClick={() => commitDate(new Date())} className="rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-[#0066FF] hover:bg-[#EAF3FF] active:scale-[0.97]">Today</button>
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>,
-        document.body,
-      )}
-    </>
-  );
+  const weeks = savedStatusWeeks(currentWeek, versions);
+  return <div className="flex shrink-0 items-center gap-2 text-[10px] text-[#748198]">
+    <span className="hidden font-semibold xl:block">Week</span>
+    <div className="w-[240px]"><AppleSelect ariaLabel="Status weekly version" value={week} disabled={disabled || !weeks.length} onChange={onChange} className="h-9 text-[10px]" options={weeks.length ? weeks.map(value => ({ value, label: `${statusWeekNumber(value)} · ${statusWeekLabel(value).replaceAll('-', '/')}` })) : [{ value: "", label: "No saved reports" }]} /></div>
+    {pending && <span className="sr-only">Save changes before switching weeks</span>}
+  </div>;
 }
 
 function HeatmapCell({
   field,
   display,
   risk,
+  comment,
   canEdit,
   canRename = false,
-  onRiskDrop,
+  onRiskChange,
   onLabelSave,
+  onCommentChange,
   onDelete,
+  onReorderDrop,
+  onReorderMove,
+  reorderColumns = 4,
 }: {
   field: string;
   display: string;
-  risk: RiskLevel;
+  risk: RiskLevel | null;
+  comment: string;
   canEdit: boolean;
   canRename?: boolean;
-  onRiskDrop: (field: string) => void;
+  onRiskChange: (risk: RiskLevel | null) => void;
   onLabelSave?: (value: string) => void;
+  onCommentChange?: (value: string) => void;
   onDelete?: () => void;
+  onReorderDrop?: (source: string, target: string) => void;
+  onReorderMove?: (field: string, offset: number) => void;
+  reorderColumns?: number;
 }) {
   const reference = REFERENCE_LINKS[display];
+  const cardRef = useRef<HTMLDivElement>(null);
+  const commentButtonRef = useRef<HTMLButtonElement>(null);
+  const tooltipCloseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const tooltipId = useId();
+  const [commentEditorOpen, setCommentEditorOpen] = useState(false);
+  const [commentTooltipOpen, setCommentTooltipOpen] = useState(false);
+  const [reorderTarget, setReorderTarget] = useState(false);
+  const reducedMotion = useReducedMotion();
+  const hasComment = Boolean(comment.trim());
+  const riskStyle = heatmapRiskStyle(risk);
+
+  useEffect(() => () => {
+    if (tooltipCloseTimer.current) clearTimeout(tooltipCloseTimer.current);
+  }, []);
+
+  function showCommentTooltip() {
+    if (tooltipCloseTimer.current) clearTimeout(tooltipCloseTimer.current);
+    if (hasComment && !commentEditorOpen) setCommentTooltipOpen(true);
+  }
+
+  function hideCommentTooltip() {
+    if (tooltipCloseTimer.current) clearTimeout(tooltipCloseTimer.current);
+    tooltipCloseTimer.current = setTimeout(() => setCommentTooltipOpen(false), 120);
+  }
+
   return (
-    <div
+    <motion.div
+      layout={!reducedMotion}
+      transition={{ type: "spring", stiffness: 390, damping: 38 }}
+      ref={cardRef}
+      tabIndex={hasComment && !canEdit ? 0 : undefined}
+      role={hasComment && !canEdit ? "group" : undefined}
+      aria-label={hasComment && !canEdit ? `${display}, ${riskStyle.label}, comment available` : undefined}
+      aria-describedby={commentTooltipOpen ? tooltipId : undefined}
+      onPointerEnter={(event) => { if (event.pointerType !== "touch") showCommentTooltip(); }}
+      onPointerLeave={hideCommentTooltip}
+      onFocus={() => { if (!canEdit) showCommentTooltip(); }}
+      onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) hideCommentTooltip(); }}
       onDragOver={(event) => {
-        if (!canEdit) return;
+        if (!canEdit || !event.dataTransfer.types.some(type => type === HEATMAP_DRAG_TYPE || type === HEATMAP_RISK_DRAG_TYPE)) return;
+        setCommentTooltipOpen(false);
         event.preventDefault();
-        event.dataTransfer.dropEffect = "copy";
+        if (event.dataTransfer.types.includes(HEATMAP_DRAG_TYPE)) {
+          event.dataTransfer.dropEffect = "move";
+          setReorderTarget(true);
+        } else event.dataTransfer.dropEffect = "copy";
       }}
+      onDragLeave={() => setReorderTarget(false)}
       onDrop={(event) => {
         event.preventDefault();
-        if (canEdit) onRiskDrop(field);
+        setReorderTarget(false);
+        if (!canEdit) return;
+        const source = event.dataTransfer.getData(HEATMAP_DRAG_TYPE);
+        if (source) onReorderDrop?.(source, field);
+        else {
+          const value = event.dataTransfer.getData(HEATMAP_RISK_DRAG_TYPE);
+          if (value === "unrated") onRiskChange(null);
+          else if (value === "low" || value === "middle" || value === "high") onRiskChange(value);
+        }
       }}
-      className="relative flex min-h-[82px] cursor-default flex-col items-center justify-center rounded-xl border border-black/[0.07] p-3 text-center"
-      style={{ backgroundColor: RISK_STYLE[risk].tint }}
+      className={`relative flex min-h-[82px] cursor-default flex-col items-center justify-center rounded-xl border p-3 text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8A97AA]/35 ${reorderTarget ? "border-[#0066FF]/60 ring-2 ring-[#0066FF]/20" : "border-black/[0.07]"}`}
+      style={{ backgroundColor: riskStyle.tint }}
     >
-      <span className="absolute right-3 top-3 h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: RISK_STYLE[risk].color }} />
+      {canEdit ? (
+        <button type="button" aria-label={`Change risk for ${display}: ${riskStyle.label}`}
+          className="absolute right-[5px] top-[5px] grid size-6 cursor-pointer place-items-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066FF]/35"
+          onClick={() => onRiskChange(HEATMAP_RISK_ORDER[(HEATMAP_RISK_ORDER.indexOf(risk) + 1) % HEATMAP_RISK_ORDER.length])}>
+          <span aria-hidden="true" className="size-2.5 rounded-sm" style={{ backgroundColor: riskStyle.color }} />
+        </button>
+      ) : <span aria-label={riskStyle.label} role="img" className="absolute right-3 top-3 size-2.5 rounded-sm" style={{ backgroundColor: riskStyle.color }} />}
       {onDelete && (
         <button
           type="button"
           aria-label={`Delete ${display}`}
-          title="Delete option"
           onClick={onDelete}
           className="absolute left-2.5 top-2.5 grid h-6 w-6 place-items-center rounded-md bg-white/75 text-[#D55252] shadow-sm transition-transform active:scale-[0.94]"
         >
           <Trash size={12} weight="bold" aria-hidden="true" />
         </button>
       )}
+      {canEdit && onReorderDrop && (
+        <button
+          type="button"
+          draggable
+          aria-label={`Move ${display}`}
+          aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown"
+          onDragStart={(event) => { event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData(HEATMAP_DRAG_TYPE, field); }}
+          onDragEnd={() => setReorderTarget(false)}
+          onKeyDown={(event) => {
+            const offsets: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -reorderColumns, ArrowDown: reorderColumns };
+            const offset = offsets[event.key];
+            if (!offset) return;
+            event.preventDefault();
+            onReorderMove?.(field, offset);
+          }}
+          className="absolute bottom-2 left-2 grid h-6 w-6 cursor-grab place-items-center rounded-md bg-white/75 text-[#65758F] shadow-sm transition-colors hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066FF]/35 active:cursor-grabbing"
+        >
+          <DotsSixVertical size={15} weight="bold" aria-hidden="true" />
+        </button>
+      )}
       {canRename ? (
         <input
           type="text"
           value={display}
+          placeholder="Enter name"
           aria-label={`Edit ${field} label`}
           onChange={(event) => {
-            const nextLabel = event.currentTarget.value.trim();
-            if (nextLabel && nextLabel !== display) onLabelSave?.(nextLabel);
+            onLabelSave?.(event.currentTarget.value);
           }}
         className="h-8 w-full rounded-md border border-black/[0.07] bg-white/70 px-2 text-center text-[11px] font-semibold text-[#26344E] outline-none focus:border-[#0066FF]/40 focus:bg-white"
       />
@@ -571,276 +356,41 @@ function HeatmapCell({
       ) : (
         <p className="text-center text-[11px] font-semibold text-[#26344E]">{display}</p>
       )}
-    </div>
-  );
-}
-
-function IssueEditor({
-  field,
-  sheet,
-  project,
-  value,
-  formatValue,
-  canEdit,
-  onSave,
-}: {
-  field: string;
-  sheet: IssueSheet;
-  project: string;
-  value: string;
-  formatValue: string;
-  canEdit: boolean;
-  onSave: (sheet: ScheduleSheetName, project: string, field: string, value: string) => void;
-}) {
-  const [style, setStyle] = useState<IssueTextStyle>(() => parseIssueStyle(formatValue));
-  const [colorOpen, setColorOpen] = useState(false);
-  const [sizeOpen, setSizeOpen] = useState(false);
-  const [linkOpen, setLinkOpen] = useState(false);
-  const [linkLabel, setLinkLabel] = useState("");
-  const [linkUrl, setLinkUrl] = useState("");
-  const [linkError, setLinkError] = useState("");
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const linkSelectionRef = useRef({ start: 0, end: 0 });
-
-  function updateStyle(next: IssueTextStyle) {
-    setStyle(next);
-    onSave(sheet, project, `${field} Format`, JSON.stringify(next));
-  }
-
-  function openLinkEditor() {
-    const textarea = textareaRef.current;
-    if (!textarea) return;
-    const start = textarea.selectionStart;
-    const end = textarea.selectionEnd;
-    linkSelectionRef.current = { start, end };
-    setLinkLabel(textarea.value.slice(start, end));
-    setLinkUrl("");
-    setLinkError("");
-    setColorOpen(false);
-    setSizeOpen(false);
-    setLinkOpen(true);
-  }
-
-  function insertLink() {
-    const textarea = textareaRef.current;
-    const normalizedUrl = normalizeIssueLink(linkUrl);
-    if (!textarea || !normalizedUrl) {
-      setLinkError("Enter a valid web or email address.");
-      return;
-    }
-    const { start, end } = linkSelectionRef.current;
-    const label = (linkLabel.trim() || normalizedUrl).replaceAll("[", "").replaceAll("]", "");
-    const linkedText = `[${label}](${normalizedUrl})`;
-    const nextValue = `${textarea.value.slice(0, start)}${linkedText}${textarea.value.slice(end)}`;
-    textarea.value = nextValue;
-    setLinkOpen(false);
-    onSave(sheet, project, field, nextValue);
-    requestAnimationFrame(() => {
-      textarea.focus();
-      const nextCursor = start + linkedText.length;
-      textarea.setSelectionRange(nextCursor, nextCursor);
-    });
-  }
-
-  function closeLinkEditor() {
-    const currentValue = textareaRef.current?.value ?? value;
-    setLinkOpen(false);
-    if (currentValue !== value) onSave(sheet, project, field, currentValue);
-  }
-
-  if (!canEdit) {
-    return (
-      <article className="border-b border-black/[0.06] py-5 last:border-b-0">
-        <h3 className="text-[13px] font-semibold text-[#26344E]">{field}</h3>
-        <div
-          className="mt-2 whitespace-pre-wrap leading-6 text-[#33415C]"
-          style={{ color: style.color, fontSize: `${style.size}px`, fontWeight: style.bold ? 700 : 400 }}
-        >
-          {value ? issueTextWithLinks(value) : <span className="font-normal text-[#A0AEC0]">No update</span>}
-        </div>
-      </article>
-    );
-  }
-
-  return (
-    <div className="rounded-2xl border border-black/[0.07] bg-white p-4 shadow-[0_16px_36px_-32px_rgba(11,18,32,0.55)]">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-[12px] font-semibold text-[#26344E]">{field}</p>
-        <div className="relative flex items-center gap-1 rounded-lg border border-black/[0.07] bg-[#F5F7FA] p-1" aria-label={`${field} text formatting`}>
+      {canEdit && (
           <button
+            ref={commentButtonRef}
             type="button"
-            disabled={!canEdit}
-            title="Text color"
-            aria-expanded={colorOpen}
-            onClick={() => {
-              setLinkOpen(false);
-              setSizeOpen(false);
-              setColorOpen((current) => !current);
-            }}
-            className="relative grid h-7 w-8 place-items-center rounded-md bg-white text-[11px] font-semibold shadow-sm"
+            aria-label={`${hasComment ? "Edit" : "Add"} comments for ${display}`}
+            aria-expanded={commentEditorOpen}
+            onClick={() => { setCommentTooltipOpen(false); setCommentEditorOpen(true); }}
+            className={`absolute bottom-2 right-2 grid h-6 w-6 place-items-center rounded-md bg-white/75 shadow-sm transition-colors hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066FF]/35 ${hasComment ? "text-[#3E6DAE]" : "text-[#8A97AA]"}`}
           >
-            A
-            <span className="absolute bottom-1 h-0.5 w-3" style={{ backgroundColor: style.color }} />
+            <ChatCircleText size={14} weight={hasComment ? "fill" : "regular"} aria-hidden="true" />
           </button>
-          <AnimatePresence>
-            {colorOpen && (
-              <motion.div
-                initial={{ opacity: 0, y: -4, scale: 0.97 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: -3, scale: 0.98 }}
-                transition={{ duration: 0.12 }}
-                className="absolute right-0 top-9 z-30 grid w-[238px] grid-cols-11 gap-1 rounded-xl border border-black/[0.09] bg-white p-2.5 shadow-[0_18px_45px_-16px_rgba(15,23,42,0.38)]"
-              >
-                {ISSUE_COLORS.map((color) => (
-                  <button
-                    key={color}
-                    type="button"
-                    title={color}
-                    aria-label={`Use text color ${color}`}
-                    onClick={() => {
-                      updateStyle({ ...style, color });
-                      setColorOpen(false);
-                    }}
-                    className={`h-4 w-4 rounded-full border transition-transform hover:scale-125 ${style.color.toUpperCase() === color ? "ring-2 ring-[#0066FF] ring-offset-1" : "border-black/10"}`}
-                    style={{ backgroundColor: color }}
-                  />
-                ))}
-              </motion.div>
-            )}
-          </AnimatePresence>
-          <div className="relative">
-            <button
-              type="button"
-              aria-label="Font size"
-              aria-expanded={sizeOpen}
-              onClick={() => {
-                setColorOpen(false);
-                setLinkOpen(false);
-                setSizeOpen((current) => !current);
-              }}
-              className="flex h-7 min-w-[58px] items-center justify-center gap-1 rounded-md bg-white px-2 text-[10px] font-medium tabular-nums text-[#4A5A74] shadow-sm transition-[background-color,transform] hover:bg-[#F8FAFD] active:scale-[0.97]"
-            >
-              {style.size}px <CaretDown size={10} weight="bold" aria-hidden="true" />
-            </button>
-            <AnimatePresence>
-              {sizeOpen && (
-                <motion.div
-                  initial={{ opacity: 0, scale: 0.94, y: -4, filter: "blur(4px)" }}
-                  animate={{ opacity: 1, scale: 1, y: 0, filter: "blur(0px)" }}
-                  exit={{ opacity: 0, scale: 0.96, y: -3, filter: "blur(3px)" }}
-                  transition={{ type: "spring", bounce: 0, duration: 0.24 }}
-                  style={{ transformOrigin: "top center" }}
-                  className="absolute left-1/2 top-9 z-30 w-[112px] -translate-x-1/2 rounded-[15px] border border-white/80 bg-white/90 p-1.5 shadow-[0_18px_48px_-18px_rgba(11,18,32,0.38)] backdrop-blur-xl"
-                >
-                  {[11, 13, 15, 18, 22].map((size) => (
-                    <button
-                      key={size}
-                      type="button"
-                      onClick={() => {
-                        updateStyle({ ...style, size });
-                        setSizeOpen(false);
-                      }}
-                      className={`flex h-8 w-full items-center justify-between rounded-[10px] px-2.5 text-[11px] font-medium transition-colors ${style.size === size ? "bg-[#EAF3FF] text-[#0066FF]" : "text-[#40506B] hover:bg-black/[0.045]"}`}
-                    >
-                      <span>{size}px</span>
-                      {style.size === size && <Check size={12} weight="bold" aria-hidden="true" />}
-                    </button>
-                  ))}
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
-          <button
-            type="button"
-            disabled={!canEdit}
-            aria-pressed={style.bold}
-            title="Bold"
-            onClick={() => updateStyle({ ...style, bold: !style.bold })}
-            className={`grid h-7 w-8 place-items-center rounded-md text-[12px] font-bold transition-colors ${style.bold ? "bg-[#0B1220] text-white" : "bg-white text-[#33415C] shadow-sm"}`}
-          >
-            B
-          </button>
-          <button
-            type="button"
-            disabled={!canEdit}
-            title="Insert link"
-            aria-label="Insert link"
-            aria-expanded={linkOpen}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={openLinkEditor}
-            className={`grid h-7 w-8 place-items-center rounded-md transition-colors ${linkOpen ? "bg-[#0B1220] text-white" : "bg-white text-[#33415C] shadow-sm"}`}
-          >
-            <LinkSimple size={15} weight="bold" aria-hidden="true" />
-          </button>
-          <AnimatePresence>
-            {linkOpen && (
-              <motion.div
-                initial={{ opacity: 0, y: -4, scale: 0.97 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: -3, scale: 0.98 }}
-                transition={{ duration: 0.12 }}
-                className="absolute right-0 top-9 z-30 w-[280px] rounded-xl border border-black/[0.09] bg-white p-3 shadow-[0_18px_45px_-16px_rgba(15,23,42,0.38)]"
-              >
-                <label className="block text-[9px] font-semibold uppercase tracking-[0.12em] text-[#8794AA]">
-                  Link text
-                  <input
-                    type="text"
-                    value={linkLabel}
-                    onChange={(event) => setLinkLabel(event.target.value)}
-                    placeholder="Displayed text"
-                    className="mt-1.5 h-9 w-full rounded-lg border border-black/[0.08] bg-[#FBFCFE] px-2.5 text-[11px] normal-case tracking-normal text-[#26344E] outline-none focus:border-[#0066FF]/45 focus:bg-white"
-                  />
-                </label>
-                <label className="mt-2.5 block text-[9px] font-semibold uppercase tracking-[0.12em] text-[#8794AA]">
-                  URL
-                  <input
-                    type="url"
-                    value={linkUrl}
-                    autoFocus
-                    onChange={(event) => {
-                      setLinkUrl(event.target.value);
-                      setLinkError("");
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") {
-                        event.preventDefault();
-                        insertLink();
-                      }
-                      if (event.key === "Escape") closeLinkEditor();
-                    }}
-                    placeholder="https://…"
-                    className="mt-1.5 h-9 w-full rounded-lg border border-black/[0.08] bg-[#FBFCFE] px-2.5 text-[11px] normal-case tracking-normal text-[#26344E] outline-none focus:border-[#0066FF]/45 focus:bg-white"
-                  />
-                </label>
-                {linkError && <p className="mt-1.5 text-[10px] text-[#D93F3F]">{linkError}</p>}
-                <div className="mt-3 flex justify-end gap-2">
-                  <button type="button" onClick={closeLinkEditor} className="h-8 rounded-lg px-3 text-[10px] font-semibold text-[#65748B] hover:bg-[#F4F6F9]">Cancel</button>
-                  <button type="button" onClick={insertLink} className="h-8 rounded-lg bg-[#0B1220] px-3 text-[10px] font-semibold text-white active:scale-[0.97]">Insert link</button>
-                </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </div>
-      </div>
-      <textarea
-        ref={textareaRef}
-        value={value}
-        disabled={!canEdit}
-        onChange={(event) => onSave(sheet, project, field, event.currentTarget.value)}
-        rows={sheet === "Camera Issues" ? 5 : 7}
-        placeholder="Add the latest signal, owner, decision, and next action…"
-        className="mt-3 w-full resize-y rounded-xl border border-black/[0.08] bg-[#FBFCFE] px-3.5 py-3 leading-6 outline-none transition-colors placeholder:text-[#B3BDCC] focus:border-[#0066FF]/45 focus:bg-white disabled:cursor-default"
-        style={{ color: style.color, fontSize: `${style.size}px`, fontWeight: style.bold ? 700 : 400 }}
-      />
-      {ISSUE_LINK_TEST.test(value) && (
-        <div
-          className="mt-2 whitespace-pre-wrap rounded-xl border border-black/[0.06] bg-[#F7F9FC] px-3.5 py-3 leading-6 text-[#33415C]"
-          style={{ color: style.color, fontSize: `${style.size}px`, fontWeight: style.bold ? 700 : 400 }}
-        >
-          {issueTextWithLinks(value)}
-        </div>
       )}
-    </div>
+      <ApplePopover open={commentTooltipOpen && hasComment && !commentEditorOpen} id={tooltipId} anchorRef={cardRef} onClose={() => setCommentTooltipOpen(false)} role="tooltip" ariaLabel={`${display} comments`} width={280} estimatedHeight={100} className="apple-tooltip">
+        <div className="apple-tooltip-content" onPointerEnter={showCommentTooltip} onPointerLeave={hideCommentTooltip}>
+          <p className="mb-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-[#8794AA]">Comments</p>
+          <p className="whitespace-pre-wrap text-[11px] text-[#354158]">{comment}</p>
+        </div>
+      </ApplePopover>
+      {canEdit && <ApplePopover open={commentEditorOpen} anchorRef={commentButtonRef} onClose={() => setCommentEditorOpen(false)} ariaLabel={`Edit comments for ${display}`} width={300} estimatedHeight={210} className="p-3">
+        <label className="block text-[11px] font-semibold text-[#354158]" htmlFor={`${tooltipId}-editor`}>Comments · {display}</label>
+        <textarea
+          id={`${tooltipId}-editor`}
+          autoFocus
+          value={comment}
+          onChange={(event) => onCommentChange?.(event.currentTarget.value)}
+          placeholder="Add the reason for this risk…"
+          rows={4}
+          className="mt-2 w-full resize-y rounded-xl border border-black/[0.07] bg-[#F8FAFD] px-3 py-2 text-[11px] leading-5 text-[#354158] outline-none focus:border-[#0066FF]/30 focus:ring-2 focus:ring-[#0066FF]/10"
+        />
+        <div className="mt-2 flex items-center justify-between gap-2">
+          <p className="text-[10px] text-[#8794AA]">Click page Save to apply.</p>
+          <button type="button" onClick={() => setCommentEditorOpen(false)} className="rounded-lg bg-[#F0F3F7] px-3 py-1.5 text-[11px] font-semibold text-[#354158] hover:bg-[#E8EDF4]">Done</button>
+        </div>
+      </ApplePopover>}
+    </motion.div>
   );
 }
 
@@ -859,8 +409,6 @@ function ScheduleCompareDialog({
   candidateProjects,
   query,
   sheet,
-  milestones,
-  records,
   projectMeta,
   onQueryChange,
   onToggleProject,
@@ -872,8 +420,6 @@ function ScheduleCompareDialog({
   candidateProjects: string[];
   query: string;
   sheet: "HW Schedule" | "SW Schedule" | "Camera Schedule";
-  milestones: readonly string[];
-  records: Record<string, Record<string, string>>;
   projectMeta: ScheduleDashboardData["projectMeta"];
   onQueryChange: (value: string) => void;
   onToggleProject: (project: string) => void;
@@ -986,21 +532,21 @@ function ScheduleCompareDialog({
               />
             </label>
             <div className="mt-2.5 grid gap-1.5">
-              <select value={designTeam} onChange={(event) => setDesignTeam(event.target.value)} aria-label="Filter by Design Team" className="h-8 cursor-pointer rounded-lg border border-black/[0.07] bg-white/80 px-2.5 text-[10.5px] font-medium text-[#40506B] outline-none focus:border-[#0066FF]/35">
-                <option value={COMPARE_ALL}>Design Team · All</option>
-                {filterOptions.designs.map((value) => <option key={value} value={value}>{value}</option>)}
-                {filterOptions.missingDesign && <option value={COMPARE_UNCATEGORIZED}>Uncategorized</option>}
-              </select>
-              <select value={productFamily} onChange={(event) => setProductFamily(event.target.value)} aria-label="Filter by Product Family" className="h-8 cursor-pointer rounded-lg border border-black/[0.07] bg-white/80 px-2.5 text-[10.5px] font-medium text-[#40506B] outline-none focus:border-[#0066FF]/35">
-                <option value={COMPARE_ALL}>Product Family · All</option>
-                {filterOptions.families.map((value) => <option key={value} value={value}>{value}</option>)}
-                {filterOptions.missingFamily && <option value={COMPARE_UNCATEGORIZED}>Uncategorized</option>}
-              </select>
-              <select value={launchYear} onChange={(event) => setLaunchYear(event.target.value)} aria-label="Filter by Launch Year" className="h-8 cursor-pointer rounded-lg border border-black/[0.07] bg-white/80 px-2.5 text-[10.5px] font-medium text-[#40506B] outline-none focus:border-[#0066FF]/35">
-                <option value={COMPARE_ALL}>Launch Year · All</option>
-                {filterOptions.years.map((value) => <option key={value} value={value}>{value}</option>)}
-                {filterOptions.missingYear && <option value={COMPARE_UNCATEGORIZED}>Uncategorized</option>}
-              </select>
+              <AppleSelect classificationKind="team" value={designTeam} onChange={setDesignTeam} ariaLabel="Filter by Design Team" className="h-8" options={[
+                { value: COMPARE_ALL, label: "Design Team · All" },
+                ...filterOptions.designs.map((value) => ({ value, label: value })),
+                ...(filterOptions.missingDesign ? [{ value: COMPARE_UNCATEGORIZED, label: "Uncategorized" }] : []),
+              ]} />
+              <AppleSelect classificationKind="family" value={productFamily} onChange={setProductFamily} ariaLabel="Filter by Product Family" className="h-8" options={[
+                { value: COMPARE_ALL, label: "Product Family · All" },
+                ...filterOptions.families.map((value) => ({ value, label: value })),
+                ...(filterOptions.missingFamily ? [{ value: COMPARE_UNCATEGORIZED, label: "Uncategorized" }] : []),
+              ]} />
+              <AppleSelect value={launchYear} onChange={setLaunchYear} ariaLabel="Filter by Launch Year" className="h-8" options={[
+                { value: COMPARE_ALL, label: "Launch Year · All" },
+                ...filterOptions.years.map((value) => ({ value, label: value })),
+                ...(filterOptions.missingYear ? [{ value: COMPARE_UNCATEGORIZED, label: "Uncategorized" }] : []),
+              ]} />
             </div>
             <div className="mt-2 flex items-center gap-2">
               <button type="button" disabled={visibleCandidates.length === 0} onClick={toggleVisibleProjects} className="min-w-0 flex-1 cursor-pointer truncate rounded-lg bg-[#EAF3FF] px-2.5 py-2 text-[10px] font-semibold text-[#1262C7] transition-[background-color,transform] hover:bg-[#DCEBFF] active:scale-[0.98] disabled:cursor-default disabled:opacity-45">
@@ -1048,39 +594,10 @@ function ScheduleCompareDialog({
                 </div>
               </div>
             ) : (
-              <table className="min-w-max border-separate border-spacing-0 text-center align-middle">
-                <thead className="sticky top-0 z-20">
-                  <tr>
-                    <th className="sticky left-0 z-30 w-[150px] min-w-[150px] border-b border-r border-black/[0.07] bg-[#F8FAFD] px-4 py-3 text-left text-[10px] font-semibold uppercase tracking-[0.12em] text-[#8794AA]">Project</th>
-                    <th className="sticky left-[150px] z-30 w-[64px] min-w-[64px] border-b border-r border-black/[0.07] bg-[#F8FAFD] px-2 py-3 text-[10px] font-semibold uppercase tracking-[0.12em] text-[#8794AA]">Plan</th>
-                    {milestones.map((milestone) => <th key={milestone} className="h-12 w-[118px] min-w-[118px] border-b border-r border-black/[0.06] bg-[#F8FAFD] px-2 py-3 text-[10px] font-semibold text-[#4A5A74]">{milestone}</th>)}
-                  </tr>
-                </thead>
-                <tbody>
-                  {comparedProjects.flatMap((project) => (["POR", "CWV", "Gap"] as const).map((row, rowIndex) => (
-                    <tr key={`${project}:${row}`}>
-                      {rowIndex === 0 && (
-                        <th rowSpan={3} className="sticky left-0 z-10 border-b border-r border-black/[0.07] bg-white px-4 py-3 text-left align-middle text-[11px] font-semibold text-[#26344E]">
-                          <span className="block max-w-[126px] truncate">{project}</span>
-                          {project === currentProject && <span className="mt-1 block text-[8px] font-semibold uppercase tracking-[0.1em] text-[#0066FF]">Current</span>}
-                        </th>
-                      )}
-                      <th className="sticky left-[150px] z-10 h-12 border-b border-r border-black/[0.07] bg-[#FBFCFE] px-2 py-2 text-[10px] font-semibold text-[#53617A]">{row}</th>
-                      {milestones.map((milestone) => {
-                        const por = records[project]?.[milestone] ?? "";
-                        const cwv = records[project]?.[`${milestone} CWV`] ?? "";
-                        const gap = scheduleGap(por, cwv);
-                        const value = row === "POR" ? por : row === "CWV" ? cwv : gap;
-                        return (
-                          <td key={`${project}:${row}:${milestone}`} className="h-12 border-b border-r border-black/[0.06] bg-white px-2 py-2 text-[10px] tabular-nums text-[#40506B]">
-                            {row === "Gap" && typeof value === "number" ? <span className={`font-semibold ${value < 0 ? "text-[#D93F3F]" : "text-[#208B59]"}`}>{value}</span> : value}
-                          </td>
-                        );
-                      })}
-                    </tr>
-                  )))}
-                </tbody>
-              </table>
+              <div className="space-y-6 p-5">{comparedProjects.map(project => <section key={project}>
+                <h3 className="px-4 py-3 text-[12px] font-semibold text-[#26344E]">{project}</h3>
+                <ProjectStatusSchedule project={project} domain={sheet === "HW Schedule" ? "Main" : sheet === "SW Schedule" ? "SW" : "Camera"} editing={false} onDirty={() => {}} />
+              </section>)}</div>
             )}
           </div>
         </div>
@@ -1091,32 +608,63 @@ function ScheduleCompareDialog({
 }
 
 export default function SchedulePage() {
+  const [workspaceReads] = useState(createWorkspaceReads);
   const [payload, setPayload] = useState<ScheduleDashboardData | null>(null);
   const [workspace, setWorkspace] = useState<Workspace>("overview");
   const [selectedProject, setSelectedProject] = useState("");
-  const [draggedProject, setDraggedProject] = useState<string | null>(null);
   const [draggedStatus, setDraggedStatus] = useState<ProjectStatusValue | null>(null);
-  const [draggedRisk, setDraggedRisk] = useState<RiskLevel | null>(null);
   const [savingKey, setSavingKey] = useState<string | null>(null);
-  const [, setMessage] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [projectDockOpen, setProjectDockOpen] = useState(false);
-  const [projectDockQuery, setProjectDockQuery] = useState("");
   const [projectQuery, setProjectQuery] = useState("");
   const [projectPickerOpen, setProjectPickerOpen] = useState(false);
   const [overviewEditing, setOverviewEditing] = useState(false);
   const [pageEditing, setPageEditing] = useState(false);
+  const projectScheduleRef = useRef<ProjectScheduleHandle>(null);
+  const [scheduleDirty, setScheduleDirty] = useState(false);
+  const [saveConfirmOpen, setSaveConfirmOpen] = useState(false);
+  const [saveWeek, setSaveWeek] = useState("");
   const [pendingEdits, setPendingEdits] = useState<Record<string, PendingEdit>>({});
+  const [selectedWeeks, setSelectedWeeks] = useState<Record<string, string>>({});
+  const [statusHistory, setStatusHistory] = useState<Record<string, Record<string, Record<string, string>>>>({});
+  const historyReads = useRef(new Map<string, ReturnType<typeof createReadCache<ProjectStatusRead>>>());
+  const [statusDrafts, setStatusDrafts] = useState<Record<string, Record<string, string>>>({});
   const [savingPage, setSavingPage] = useState(false);
   const [newHeatmapItem, setNewHeatmapItem] = useState("");
+  const [heatmapGroupChoice, setHeatmapGroupChoice] = useState("");
+  const [newHeatmapGroup, setNewHeatmapGroup] = useState("");
   const [scheduleMenu, setScheduleMenu] = useState<{ x: number; y: number } | null>(null);
   const [compareOpen, setCompareOpen] = useState(false);
   const [compareQuery, setCompareQuery] = useState("");
   const [compareProjects, setCompareProjects] = useState<string[]>([]);
+  const workspaceContentRef = useRef<HTMLDivElement>(null);
+  const issueBlockDrafts = useRef(new Map<string, IssueBlocksConfig>());
+  const liveStatusBeforeEdit = useRef<{ schedule: Record<string, string>; heatmap: Record<string, string>; issues: Record<string, string> } | null>(null);
+  const saveButtonRef = useRef<HTMLButtonElement>(null);
+  const confirmSaveRef = useRef<HTMLButtonElement>(null);
+  const cancelSaveRef = useRef<HTMLButtonElement>(null);
+  const reduceMotion = useReducedMotion();
+
+  useEffect(() => {
+    if (!saveConfirmOpen) return;
+    confirmSaveRef.current?.focus();
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !savingPage) {
+        setSaveConfirmOpen(false);
+        saveButtonRef.current?.focus();
+      }
+    };
+    document.addEventListener("keydown", closeOnEscape);
+    return () => document.removeEventListener("keydown", closeOnEscape);
+  }, [saveConfirmOpen, savingPage]);
+
+  useEffect(() => {
+    workspaceContentRef.current?.scrollTo(0, 0);
+  }, [workspace, selectedProject]);
 
   useEffect(() => {
     let cancelled = false;
-    fetch("/api/schedule-dashboard", { cache: "no-store" })
+    fetch(overviewUrl, { cache: "no-store" })
       .then(async (response) => {
         const body = await response.json();
         if (!response.ok) throw new Error(body.error ?? "Unable to load schedule workspace");
@@ -1141,47 +689,110 @@ export default function SchedulePage() {
   const domain = workspace === "schedules" || workspace === "heatmaps" || workspace === "briefs"
     ? DOMAIN_CONFIG[workspace]
     : null;
+  const thisWeek = currentStatusWeek();
+  const heatmapKey = domain ? statusKey(domain.heatmap, selectedProject) : "";
+  const issuesKey = domain ? statusKey(domain.issues, selectedProject) : "";
+  const weekKey = domain ? JSON.stringify([domain.label, selectedProject]) : "";
+  const heatmapVersions = statusHistory[heatmapKey];
+  const issuesVersions = statusHistory[issuesKey];
+  const availableWeeks = savedStatusWeeks(thisWeek, heatmapVersions, issuesVersions);
+  const selectedWeek = availableWeeks.includes(selectedWeeks[weekKey]) ? selectedWeeks[weekKey] : latestStatusWeek(thisWeek, heatmapVersions, issuesVersions);
+  const heatmapWeek = selectedWeek;
+  const issuesWeek = selectedWeek;
+  const statusRecord = (sheet: ScheduleSheetName, week: string): Record<string, string> => {
+    return statusVersionRecord(week, statusHistory[statusKey(sheet, selectedProject)], statusDrafts[statusDraftKey(sheet, selectedProject, week)]);
+  };
+  const heatmapRecord = domain ? statusRecord(domain.heatmap, heatmapWeek) : {};
+  const issueRecord = domain ? statusRecord(domain.issues, issuesWeek) : {};
+  const heatmapHasVersion = hasStatusRecord(heatmapRecord) || !!heatmapVersions && Object.hasOwn(heatmapVersions, selectedWeek);
+  const issuesHasVersion = hasStatusRecord(issueRecord) || !!issuesVersions && Object.hasOwn(issuesVersions, selectedWeek);
+  const showBasicFormat = isNewStatusReport(heatmapVersions, issuesVersions);
+  useEffect(() => {
+    if (!domain || !selectedProject || pageEditing) return;
+    let cancelled = false;
+    let read = historyReads.current.get(selectedProject);
+    if (!read) {
+      read = createReadCache(30_000, () => fetch(`/api/status-history?baseline=1&project=${encodeURIComponent(selectedProject)}`, { cache: "no-store" })
+      .then(async response => {
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.error ?? "Unable to load weekly status versions.");
+      return body as ProjectStatusRead;
+    }));
+      historyReads.current.set(selectedProject, read);
+    }
+    const refresh = () => read.get().then(({ versions, tables }) => {
+      if (cancelled) return;
+      if (tables) setPayload(current => {
+        if (!current) return current;
+        const merged = { ...current.tables };
+        for (const name of Object.keys(tables) as ScheduleSheetName[]) {
+          merged[name] = { ...merged[name], [selectedProject]: tables[name][selectedProject] ?? {} };
+        }
+        return { ...current, tables: merged };
+      });
+      setStatusHistory(current => {
+        const next = { ...current };
+        for (const section of Object.values(DOMAIN_CONFIG)) {
+          for (const sheet of [section.heatmap, section.issues]) next[statusKey(sheet, selectedProject)] = versions[sheet] ?? {};
+        }
+        return next;
+      });
+    }).catch(error => { if (!cancelled) setMessage(error instanceof Error ? error.message : "Unable to load weekly status versions."); });
+    void refresh();
+    window.addEventListener("focus", refresh);
+    return () => { cancelled = true; window.removeEventListener("focus", refresh); };
+  }, [domain, selectedProject, pageEditing]);
   const canEdit = payload?.canEdit ?? false;
   const domainEditAllowed = domain
     ? payload?.canEditScopes?.[domain.label === "HW" ? "hw" : domain.label === "SW" ? "sw" : "camera"] ?? canEdit
     : false;
+  useEffect(() => {
+    if (workspace !== "overview" || pageEditing || overviewEditing) return;
+    const controller = new AbortController();
+    let refreshing = false;
+    let refreshedAt = Date.now();
+    const refresh = () => {
+      if (refreshing || Date.now() - refreshedAt < 30_000) return;
+      refreshing = true;
+      return fetch(overviewUrl, { cache: 'no-store', signal: controller.signal })
+      .then(async response => { if (!response.ok) throw new Error('Unable to refresh project schedule.'); return response.json(); })
+      .then(body => { if (!controller.signal.aborted) setPayload(body); })
+      .catch(error => { if (!controller.signal.aborted) setMessage(error.message); })
+      .finally(() => { refreshing = false; refreshedAt = Date.now(); });
+    };
+    window.addEventListener('focus', refresh);
+    return () => { controller.abort(); window.removeEventListener('focus', refresh); };
+  }, [selectedProject, workspace, pageEditing, overviewEditing]);
   const roadmapProjects = useMemo(() => payload?.roadmapProjects ?? [], [payload?.roadmapProjects]);
-  const swRegions = useMemo(
-    () => parseSwRegions(payload?.tables["SW Schedule"][selectedProject]?.["Regions Config"] ?? ""),
-    [payload, selectedProject],
-  );
-  const swHeatmapConfig = useMemo(
-    () => parseSwHeatmapConfig(payload?.tables["SW Heatmap"][selectedProject]?.["Options Config"] ?? ""),
-    [payload, selectedProject],
-  );
-  const showSwRegionColumn = domain?.schedule === "SW Schedule" && swRegions.length > 0;
-  const displayedScheduleRegions: Array<(typeof SW_REGIONS)[number] | undefined> = showSwRegionColumn
-    ? swRegions
-    : [undefined];
+  const savedHeatmapConfig = parseHeatmapConfig(heatmapRecord["Options Config"] ?? "");
+  const selectedMeta=payload?.projectMeta?.[selectedProject];
+  const showHeatmap=domain?.heatmap!=="SW Heatmap"||Boolean(selectedMeta?.familyKey?.trim()&&selectedMeta.productCategory);
+  const profile = domain?.heatmap === "SW Heatmap" ? swHeatmapProfile(selectedMeta?.familyKey??selectedMeta?.productFamily) : null;
+  const scope=heatmapScope(selectedMeta?.familyKey??selectedMeta?.productFamily,selectedMeta?.productCategory);
+  const familyMap = domain ? resolveHeatmap(payload?.heatmapTemplates??[],scope,domain.heatmap,heatmapRecord,savedHeatmapConfig) : null;
+  const heatmapConfig = familyMap?.config ?? savedHeatmapConfig;
+  const namedGroups = (familyMap?.groupNames ?? []).filter(Boolean);
+  const groupChoices = [...namedGroups.map(group => ({value: "group:" + group, label: group})),
+    {value: "group:", label: "Ungrouped"}, {value: "new", label: "+ New group…"}];
+  const groupChoice = groupChoices.some(option => option.value === heatmapGroupChoice) ? heatmapGroupChoice : groupChoices[0].value;
+  const baseHeatmapFields = domain ? (SCHEDULE_TABLES[domain.heatmap] as readonly string[]).filter(field => field !== "Project" && !field.endsWith(" Label") && field !== "Options Config" && field !== "Comments Config") : [];
+  const allHeatmapFields = familyMap ? familyMap.modules.map(item=>item.id) : [...baseHeatmapFields, ...heatmapConfig.custom.map(item => item.id)];
+  const visibleHeatmapFields = orderHeatmapFields(allHeatmapFields.filter(field => !heatmapConfig.hidden.includes(field)), heatmapConfig.order);
+  const cardGroups = familyMap ? familyMap.groupNames.map(group=>({group,fields:visibleHeatmapFields.filter(id=>(familyMap.modules.find(m=>m.id===id)?.group||"")===group)}))
+    : [{group:"",fields:visibleHeatmapFields}];
+  const heatmapComments = domain ? parseHeatmapComments(heatmapRecord["Comments Config"] ?? "") : {};
+  const groupedHeatmap=cardGroups.some(g=>g.group&&g.fields.length);
+  const visibleGroups=cardGroups.filter(g=>g.fields.length);
+  const heatmapRows=familyMap?.groupLayout==="vertical"&&groupedHeatmap
+    ? [{vertical:true,groups:visibleGroups}] : visibleGroups.map(group=>({vertical:false,groups:[group]}));
+  const issueBlockConfig = domain ? parseIssueBlocksConfig(issueRecord["Blocks Config"] ?? "", domain.issues) : null;
+  const visibleIssueBlocks = domain && issueBlockConfig ? issueBlocks(domain.issues, issueRecord, issueBlockConfig) : [];
 
-  const phaseGroups = useMemo(() => {
-    const groups = Object.fromEntries(PROJECT_PHASES.map((phase) => [phase, [] as string[]])) as Record<
-      (typeof PROJECT_PHASES)[number],
-      string[]
-    >;
-    for (const project of roadmapProjects) {
-      const schedule = payload?.tables["HW Schedule"][project];
-      const raw = schedule?.Phase ?? "";
-      const phase = raw === "Ship" ? "OK2Ship" : raw;
-      if ((PROJECT_PHASES as readonly string[]).includes(phase)) {
-        groups[phase as (typeof PROJECT_PHASES)[number]].push(project);
-      }
-    }
-    return groups;
-  }, [payload, roadmapProjects]);
-
-  const dockProjects = useMemo(
-    () => roadmapProjects.filter((project) => fuzzyProjectMatch(project, projectDockQuery)),
-    [projectDockQuery, roadmapProjects],
-  );
+  const phaseGroups = useMemo(() => overviewProjectGroups(roadmapProjects, payload), [payload, roadmapProjects]);
+  const overviewStages = useMemo(() => [...new Set([...(payload?.overviewStages ?? []), ...Object.keys(phaseGroups)])], [payload?.overviewStages, phaseGroups]);
 
   const assignedProjects = useMemo(
-    () => PROJECT_PHASES.flatMap((phase) => phaseGroups[phase]),
+    () => Object.values(phaseGroups).flat(),
     [phaseGroups],
   );
 
@@ -1229,43 +840,205 @@ export default function SchedulePage() {
 
   function stageCell(sheet: ScheduleSheetName, project: string, field: string, value: string) {
     if (!pageEditing || !domainEditAllowed) return;
-    setLocalCell(sheet, project, field, value);
+    const week = sheet === domain?.heatmap ? heatmapWeek : sheet === domain?.issues ? issuesWeek : thisWeek;
+    if (sheet !== domain?.heatmap && sheet !== domain?.issues) setLocalCell(sheet, project, field, value);
+    else {
+      const key = statusDraftKey(sheet, project, week);
+      setStatusDrafts(current => ({ ...current, [key]: { ...(current[key] ?? statusHistory[statusKey(sheet, project)]?.[week] ?? {}), [field]: value } }));
+    }
     const key = `${sheet}:${project}:${field}`;
     setPendingEdits((current) => ({ ...current, [key]: { sheet, project, field, value } }));
   }
 
-  async function savePageChanges() {
-    const edits = Object.values(pendingEdits);
-    if (!domainEditAllowed) return;
-    if (edits.length === 0) {
-      setPageEditing(false);
+  function stageIssueBlocks(update: (config: IssueBlocksConfig) => IssueBlocksConfig) {
+    if (!domain || !selectedProject) return;
+    const sheet = domain.issues, key = `${sheet}:${selectedProject}`;
+    const current = issueBlockDrafts.current.get(key) ?? parseIssueBlocksConfig(issueRecord["Blocks Config"] ?? "", sheet);
+    const next = update(current);
+    issueBlockDrafts.current.set(key, next);
+    stageCell(sheet, selectedProject, "Blocks Config", JSON.stringify(next));
+  }
+
+  function reorderIssueBlocks(ids: string[]) {
+    stageIssueBlocks(config => ({ ...config, order: [...ids, ...config.order.filter(id => !ids.includes(id))] }));
+  }
+
+  function moveIssueBlockBy(id: string, offset: number) {
+    const ids = visibleIssueBlocks.map(block => block.id);
+    const index = ids.indexOf(id), target = index + offset;
+    if (index < 0 || target < 0 || target >= ids.length) return;
+    ids.splice(target, 0, ...ids.splice(index, 1));
+    reorderIssueBlocks(ids);
+  }
+
+  function stageHeatmapComment(field: string, value: string) {
+    if (!domain) return;
+    const next = { ...heatmapComments };
+    if (value) next[field] = value;
+    else delete next[field];
+    stageCell(domain.heatmap, selectedProject, "Comments Config", JSON.stringify(next));
+  }
+
+  function stageHeatmapConfig(next: HeatmapConfig) {
+    if (domain) stageCell(domain.heatmap, selectedProject, "Options Config", JSON.stringify(storedHeatmapConfig(next)));
+  }
+
+  function renameCustomHeatmap(field:string,label:string) {
+    const id=payload?.heatmapTemplates?.some(t=>t.scope===scope&&t.sheet===domain?.heatmap)?field:familyMap?.defaults.get(field)??field;
+    if(id!==field&&domain&&heatmapComments[field]){
+      const comments={...heatmapComments,[id]:heatmapComments[field]};
+      delete comments[field];
+      stageCell(domain.heatmap,selectedProject,"Comments Config",JSON.stringify(comments));
+    }
+    stageHeatmapConfig({...heatmapConfig,order:heatmapConfig.order.map(key=>key===field?id:key),
+      custom:heatmapConfig.custom.map(item=>item.id===field?{...item,id,label}:item)});
+  }
+
+  function reorderHeatmapCard(source: string, target: string) {
+    if (!domain || !pageEditing || !allHeatmapFields.includes(source) || !allHeatmapFields.includes(target)) return;
+    if (familyMap && !cardGroups.some(g=>g.fields.includes(source)&&g.fields.includes(target))) return;
+    const next = moveHeatmapField(orderHeatmapFields(allHeatmapFields, heatmapConfig.order), source, target);
+    stageHeatmapConfig({ ...heatmapConfig, order: next });
+  }
+
+  function moveHeatmapCardBy(field: string, offset: number, visibleFields: string[]) {
+    const index = visibleFields.indexOf(field);
+    const target = visibleFields[index + offset];
+    if (target) reorderHeatmapCard(field, target);
+  }
+
+  function addHeatmapItem() {
+    const label = newHeatmapItem.trim();
+    if (!domain || !label) return;
+    const groupName = groupChoice === "new" ? newHeatmapGroup.trim() : groupChoice.slice(6);
+    if (groupChoice === "new" && !groupName) return;
+    const group = namedGroups.find(name => name.toLowerCase() === groupName.toLowerCase()) ?? groupName;
+    const modules = familyMap?.modules ?? heatmapModules(domain.heatmap, heatmapRecord, heatmapConfig);
+    const candidates = modules.filter(item => (item.group || "") === group);
+    if (matchingHeatmapModule(candidates.filter(item => !heatmapConfig.hidden.includes(item.id)), { label, group })) {
+      setMessage(`“${label}” already exists in ${group || "this ungrouped section"}.`);
       return;
+    }
+    const hidden = matchingHeatmapModule(candidates.filter(item => heatmapConfig.hidden.includes(item.id)), { label, group });
+    stageHeatmapConfig(hidden ? { ...heatmapConfig, hidden: heatmapConfig.hidden.filter(id => id !== hidden.id) }
+      : { ...heatmapConfig, custom: [...heatmapConfig.custom, { id: newProjectHeatmapId(group), label, risk: null }] });
+    setHeatmapGroupChoice("group:" + group);
+    setNewHeatmapGroup("");
+    setMessage(null);
+    setNewHeatmapItem("");
+  }
+
+  async function savePageChanges(targetWeek: string): Promise<boolean> {
+    const edits = Object.values(pendingEdits);
+    if (!domainEditAllowed) return false;
+    if (!isStatusWeek(targetWeek) || targetWeek > thisWeek) {
+      setMessage("Choose this week or a past week to save the report.");
+      return false;
+    }
+    if (domain && edits.some(edit => edit.sheet === domain.heatmap) && hasBlankHeatmapLabel(edits, heatmapConfig, domain.heatmap)) {
+      setMessage(`${domain.label} Heatmap labels cannot be empty. Enter a name or delete the option before saving.`);
+      return false;
+    }
+    if (domain && issueBlockConfig && edits.some(edit => edit.sheet === domain.issues && edit.field === "Blocks Config") && hasBlankIssueBlockTitle(issueBlockConfig, domain.issues)) {
+      setMessage("Text block titles cannot be empty. Name each visible block before saving.");
+      return false;
+    }
+    const statusChanged = domain && edits.some(edit => edit.sheet === domain.heatmap || edit.sheet === domain.issues);
+    const saveReport = domain && (statusChanged || targetWeek !== selectedWeek);
+    const duplicate = saveReport && showHeatmap && duplicateHeatmapModule(domain.heatmap, heatmapRecord, profile,familyMap?.modules);
+    if (duplicate) {
+      setMessage(`“${duplicate}” already exists in this Heatmap. Rename or remove the duplicate before saving.`);
+      return false;
+    }
+    if (edits.length === 0 && !projectScheduleRef.current?.dirty && !saveReport) {
+      setPageEditing(false);
+      return true;
     }
     setSavingPage(true);
     setMessage(null);
     try {
-      for (const edit of edits) {
+      let syncWarning=(await projectScheduleRef.current?.save())==="dispatch_failed";
+      const liveEdits = edits.filter(edit => edit.sheet === domain?.schedule || (payload?.storageMode !== 'unified' && targetWeek === thisWeek));
+      if (liveEdits.length) {
         const response = await fetch("/api/schedule-dashboard", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(edit),
+          body: JSON.stringify({ edits: liveEdits }),
         });
         const body = await response.json();
         if (!response.ok) throw new Error(body.error ?? "Save failed");
+        syncWarning ||= body.slideSync==="dispatch_failed";
       }
+      if (liveEdits.length) historyReads.current.get(selectedProject)?.invalidate();
+      if (domain && saveReport) {
+        const records = ([[domain.heatmap, heatmapRecord], [domain.issues, issueRecord]] as const).filter(([sheet])=>showHeatmap||sheet!==domain.heatmap).map(([sheet, record]) => ({
+          sheet, record: {...Object.fromEntries(Object.entries(record).filter(([field]) => (SCHEDULE_TABLES[sheet] as readonly string[]).includes(field))),
+            ...(familyMap && sheet===domain.heatmap?{"Options Config":JSON.stringify(storedHeatmapConfig({...heatmapConfig,order:orderHeatmapFields(allHeatmapFields,heatmapConfig.order)}))}:{})},
+        }));
+        const response = await fetch("/api/status-history", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ project: selectedProject, week: targetWeek, records }) });
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.error ?? "Unable to save weekly status version.");
+        syncWarning ||= body.slideSync==="dispatch_failed";
+        historyReads.current.get(selectedProject)?.invalidate();
+        setStatusHistory(current => {
+          const next = { ...current };
+          for (const { sheet } of records) next[statusKey(sheet, selectedProject)] = { ...current[statusKey(sheet, selectedProject)], [targetWeek]: body.records[sheet] };
+          return next;
+        });
+      }
+      if (domain && saveReport) setStatusDrafts(current => {
+        const next = { ...current };
+        delete next[statusDraftKey(domain.heatmap, selectedProject, selectedWeek)];
+        delete next[statusDraftKey(domain.issues, selectedProject, selectedWeek)];
+        return next;
+      });
+      if (domain && targetWeek !== thisWeek && selectedWeek === thisWeek && liveStatusBeforeEdit.current) {
+        const original = liveStatusBeforeEdit.current;
+        setPayload(current => current ? { ...current, tables: { ...current.tables,
+          [domain.heatmap]: { ...current.tables[domain.heatmap], [selectedProject]: original.heatmap },
+          [domain.issues]: { ...current.tables[domain.issues], [selectedProject]: original.issues },
+        } } : current);
+      }
+      if (domain && saveReport) setSelectedWeeks(current => ({ ...current, [weekKey]: targetWeek }));
+      liveStatusBeforeEdit.current = null;
       setPendingEdits({});
+      issueBlockDrafts.current.clear();
       setPageEditing(false);
+      if(syncWarning)setMessage("Status saved. The slide update could not be queued. Open TPM → Sync to retry.");
+      return true;
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Save failed");
+      return false;
     } finally {
       setSavingPage(false);
     }
   }
 
   function resetPageEditor() {
+    setSaveConfirmOpen(false);
+    projectScheduleRef.current?.cancel();
+    setScheduleDirty(false);
     setPageEditing(false);
     setPendingEdits({});
     setNewHeatmapItem("");
+    setHeatmapGroupChoice("");
+    setNewHeatmapGroup("");
+    issueBlockDrafts.current.clear();
+    if (domain && liveStatusBeforeEdit.current) {
+      const original = liveStatusBeforeEdit.current;
+      setPayload(current => current ? { ...current, tables: { ...current.tables,
+        [domain.schedule]: { ...current.tables[domain.schedule], [selectedProject]: original.schedule },
+        [domain.heatmap]: { ...current.tables[domain.heatmap], [selectedProject]: original.heatmap },
+        [domain.issues]: { ...current.tables[domain.issues], [selectedProject]: original.issues },
+      } } : current);
+    }
+    if (domain) setStatusDrafts(current => {
+      const next = { ...current };
+      delete next[statusDraftKey(domain.heatmap, selectedProject, selectedWeek)];
+      delete next[statusDraftKey(domain.issues, selectedProject, selectedWeek)];
+      return next;
+    });
+    liveStatusBeforeEdit.current = null;
   }
 
   async function saveCell(sheet: ScheduleSheetName, project: string, field: string, value: string) {
@@ -1286,6 +1059,7 @@ export default function SchedulePage() {
       });
       const body = await response.json();
       if (!response.ok) throw new Error(body.error ?? "Save failed");
+      if(body.slideSync==="dispatch_failed")setMessage("Saved. The slide update could not be queued. Open TPM → Sync to retry.");
     } catch (error) {
       setLocalCell(sheet, project, field, previous);
       setMessage(error instanceof Error ? error.message : "Save failed");
@@ -1294,19 +1068,6 @@ export default function SchedulePage() {
     }
   }
 
-  function allowDrop(event: DragEvent) {
-    if (overviewEditing) event.preventDefault();
-  }
-
-  function dropProjectIntoPhase(event: DragEvent<HTMLElement>, phase: (typeof PROJECT_PHASES)[number]) {
-    event.preventDefault();
-    if (!overviewEditing) return;
-    const project = event.dataTransfer.getData(PROJECT_DRAG_TYPE)
-      || event.dataTransfer.getData("text/plain")
-      || draggedProject;
-    if (project) saveCell("HW Schedule", project, "Phase", phase);
-    setDraggedProject(null);
-  }
 
   function openProject(project: string) {
     setOverviewEditing(false);
@@ -1314,9 +1075,7 @@ export default function SchedulePage() {
     setSelectedProject(project);
     setProjectQuery("");
     setProjectPickerOpen(false);
-    setWorkspace("schedules");
-    setProjectDockOpen(false);
-    setProjectDockQuery("");
+    setWorkspace(current => current === "overview" ? "schedules" : current);
     setScheduleMenu(null);
     setCompareOpen(false);
     setCompareProjects([]);
@@ -1325,6 +1084,11 @@ export default function SchedulePage() {
 
   function openScheduleMenu(event: React.MouseEvent<HTMLElement>) {
     event.preventDefault();
+    event.stopPropagation();
+    if (pageEditing || overviewEditing) {
+      setScheduleMenu(null);
+      return;
+    }
     const margin = 58;
     setScheduleMenu({
       x: Math.min(window.innerWidth - margin, Math.max(margin, event.clientX)),
@@ -1343,7 +1107,15 @@ export default function SchedulePage() {
   }
 
   return (
-    <div className="flex h-[calc(100vh-72px)] flex-col overflow-hidden bg-[#fafafa] px-5 pb-4 pt-4 text-[#0B1220] sm:px-8 lg:px-10">
+    <div
+      className="flex h-[calc(100vh-72px)] flex-col overflow-hidden bg-[#fafafa] px-5 pb-4 pt-4 text-[#0B1220] sm:px-8 lg:px-10"
+      onContextMenuCapture={(event) => {
+        if (!pageEditing && !overviewEditing) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setScheduleMenu(null);
+      }}
+    >
       <motion.section
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
@@ -1433,8 +1205,23 @@ export default function SchedulePage() {
               })}
             </div>
           )}
+          {domain && selectedProject && (
+            <div className="ml-auto flex h-[48px] items-center self-start">
+              <StatusWeekControl
+                week={selectedWeek}
+                currentWeek={thisWeek}
+                versions={{ ...heatmapVersions, ...issuesVersions }}
+                disabled={savingPage || pageEditing || !heatmapVersions || !issuesVersions}
+                pending={!!Object.keys(pendingEdits).length}
+                onChange={week => {
+                  issueBlockDrafts.current.clear();
+                  setSelectedWeeks(current => ({ ...current, [weekKey]: week }));
+                }}
+              />
+            </div>
+          )}
           {workspace !== "overview" && (
-            <div className="relative ml-auto h-[48px] w-[280px] shrink-0 self-start">
+            <div className={`relative h-[48px] w-[280px] shrink-0 self-start ${domain && selectedProject ? "ml-3" : "ml-auto"}`}>
               <label className="sr-only" htmlFor="project-workspace-picker">Select project</label>
               <input
                 id="project-workspace-picker"
@@ -1488,9 +1275,11 @@ export default function SchedulePage() {
             </div>
           )}
         </div>
-      <main className="min-h-0 flex-1 overflow-y-auto px-6 py-8 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden lg:px-8">
+      <WorkspaceReadsContext.Provider value={workspaceReads}><main className="min-h-0 flex-1 flex flex-col overflow-hidden px-6 py-8 lg:px-8">
+        {domain && pageEditing && !selectedWeek && <p className="mb-3 rounded-xl bg-[#F2F5FA] px-4 py-3 text-[11px] text-[#718096]">Unsaved draft. Existing source data is available for review; it will belong to a week only after you confirm Save.</p>}
+        {message && <div role="alert" className="mb-3 flex shrink-0 items-center justify-between gap-3 rounded-xl bg-[#FFF4F4] px-4 py-3 text-[12px] text-[#A3323B]"><span>{message}</span><button type="button" aria-label="Dismiss error" onClick={() => setMessage(null)}><X size={14} /></button></div>}
         {workspace !== "overview" && selectedProject && (
-          <div className="mb-7 flex max-w-full overflow-x-auto rounded-xl border border-black/[0.07] bg-[#F2F5FA] p-1">
+          <div className="mb-7 flex shrink-0 max-w-full overflow-x-auto rounded-xl border border-black/[0.07] bg-[#F2F5FA] p-1">
             {projectWorkspaceItems.map((item) => (
               <button
                 key={item.key}
@@ -1507,17 +1296,20 @@ export default function SchedulePage() {
             ))}
           </div>
         )}
+        <div ref={workspaceContentRef} className={workspace === "scheduleOverview" || workspace === "fty" || workspace === "titc" || workspace === "altDvt" || workspace === "edart" ? "min-h-0 flex-1 flex flex-col overflow-hidden" : "min-h-0 flex-1 overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"}>
+          {workspace === "edart" && selectedProject && <ProjectDart key={selectedProject} project={selectedProject} canEdit={payload?.canEditScopes?.hw ?? canEdit} editing={pageEditing} onEdit={setPageEditing}/>}
         <AnimatePresence mode="wait">
+          {workspace === "altDvt" && selectedProject && <ProjectAltDvt key={"alt:"+selectedProject} project={selectedProject} canEdit={payload?.canEditScopes?.hw ?? canEdit} editing={pageEditing} onEdit={setPageEditing}/>}
+          {(workspace === "fty" || workspace === "titc") && selectedProject && <ProjectFty key={workspace+":"+selectedProject} kind={workspace} project={selectedProject} canEdit={payload?.canEditScopes?.hw ?? canEdit} editing={pageEditing} onEdit={setPageEditing}/>}
+          {workspace === "scheduleOverview" && selectedProject && <motion.div key={`schedule-overview:${selectedProject}`} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="min-h-0 flex-1 overflow-hidden"><ScheduleOverviewWorkspace key={selectedProject} project={selectedProject} /></motion.div>}
           {workspace === "overview" && (
             <motion.div key="overview" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -5 }}>
               <div className="min-w-0 overflow-x-auto px-px pb-2 pt-1">
-                <div className="grid h-[calc(100vh-210px)] min-h-[520px] max-h-[760px] min-w-[1120px] grid-cols-10 overflow-hidden rounded-[17px] border border-black/[0.055] bg-[#FCFDFE]">
-                  {PROJECT_PHASES.map((phase, index) => {
+                <div style={{ gridTemplateColumns: `repeat(${overviewStages.length}, minmax(112px, 1fr))`, minWidth: Math.max(1120, overviewStages.length * 112) }} className="grid h-[calc(100vh-210px)] min-h-[520px] max-h-[760px] overflow-hidden rounded-[17px] border border-black/[0.055] bg-[#FCFDFE]">
+                  {overviewStages.map((phase, index) => {
                     return (
                       <section
                         key={phase}
-                        onDragOver={allowDrop}
-                        onDrop={(event) => dropProjectIntoPhase(event, phase)}
                         className={`relative flex min-h-0 flex-col bg-[#FCFDFE] px-3 pb-3 ${index > 0 ? "border-l border-black/[0.055]" : ""}`}
                       >
                         <div className="sticky top-0 z-10 shrink-0 bg-[#FCFDFE] pb-3 pt-4">
@@ -1543,14 +1335,12 @@ export default function SchedulePage() {
                               owner={payload?.tables["HW Schedule"][project]?.Owner}
                               status={(payload?.tables["HW Schedule"][project]?.Status ?? "") as ProjectStatusValue}
                               canEdit={overviewEditing}
-                              showComplete={phase === "OK2Ship" && overviewEditing}
-                              onStart={setDraggedProject}
+                              onComplete={project => void saveCell("HW Schedule", project, "Phase", COMPLETED_PROJECT)}
                               onOpen={openProject}
                               onStatusDrop={(targetProject, status) => {
                                 saveCell("HW Schedule", targetProject, "Status", status);
                                 setDraggedStatus(null);
                               }}
-                              onComplete={(targetProject) => saveCell("HW Schedule", targetProject, "Phase", "")}
                             />
                           ))}
                         </div>
@@ -1563,264 +1353,142 @@ export default function SchedulePage() {
           )}
 
           {domain && selectedProject && (
-            <motion.div key={workspace} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -5 }}>
-              <div onContextMenuCapture={openScheduleMenu} className="overflow-hidden rounded-2xl border border-black/[0.07] bg-white shadow-[0_18px_50px_-38px_rgba(11,18,32,0.55)]">
-                <div className="flex items-center justify-between border-b border-black/[0.06] px-5 py-4">
-                  <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#0066FF]">Schedule</p>
-                  <div className="flex items-center gap-2">
-                    <label className="text-[10px] font-semibold uppercase tracking-[0.13em] text-[#8794AA]" htmlFor={`${domain.schedule}-owner`}>Owner</label>
-                    {pageEditing ? (
-                      <input
-                        id={`${domain.schedule}-owner`}
-                        type="text"
-                        value={payload?.tables[domain.schedule][selectedProject]?.Owner ?? ""}
-                        onChange={(event) => stageCell(domain.schedule, selectedProject, "Owner", event.currentTarget.value)}
-                        placeholder="Enter owner"
-                        className="h-8 w-40 rounded-lg border border-black/[0.08] bg-[#FBFCFE] px-2.5 text-[11px] text-[#26344E] outline-none focus:border-[#0066FF]/45 focus:bg-white"
-                      />
-                    ) : (
-                      <span className="min-w-24 text-[11px] font-medium text-[#354158]">{payload?.tables[domain.schedule][selectedProject]?.Owner || "Not assigned"}</span>
-                    )}
-                  </div>
+            <motion.div key="status" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -5 }}>
+              <div onContextMenuCapture={openScheduleMenu}><ProjectStatusSchedule key={selectedProject} ref={projectScheduleRef} project={selectedProject} domain={domain.label === "HW" ? "Main" : domain.label as "SW" | "Camera"} editing={pageEditing} onDirty={setScheduleDirty} onPhaseChange={overviewPhase => setPayload(current => current ? { ...current, mainSchedules: { ...current.mainSchedules, [selectedProject]: { version: 0, columns: [], ...current.mainSchedules?.[selectedProject], overviewPhase } } } : current)} owner={
+                <div className="flex justify-end items-center gap-2 text-[11px] text-[#8794AA]">
+                  {domain.label === "HW" && canEdit && payload?.tables["HW Schedule"][selectedProject]?.Phase === COMPLETED_PROJECT && <button type="button" disabled={!!savingKey} onClick={() => void saveCell("HW Schedule", selectedProject, "Phase", "")} className="rounded-lg bg-[#EEF4FF] px-3 py-2 font-medium text-[#0066FF]">Reopen in Overview</button>}
+                  <span>Owner</span>{pageEditing ? <input aria-label="Schedule owner" className="rounded-lg border border-black/[0.08] px-3 py-2" value={payload?.tables[domain.schedule][selectedProject]?.Owner ?? ""} onChange={event => stageCell(domain.schedule, selectedProject, "Owner", event.target.value)} /> : <span>{payload?.tables[domain.schedule][selectedProject]?.Owner || "Not assigned"}</span>}
                 </div>
-                {domain.schedule === "SW Schedule" && pageEditing && (
-                  <div className="flex items-center gap-2 border-b border-black/[0.06] bg-[#FBFCFE] px-5 py-2.5">
-                    <span className="mr-1 text-[10px] font-semibold uppercase tracking-[0.13em] text-[#8794AA]">Optional regions</span>
-                    {SW_REGIONS.map((region) => {
-                      const selected = swRegions.includes(region);
-                      return (
-                        <button
-                          key={region}
-                          type="button"
-                          aria-pressed={selected}
-                          onClick={() => {
-                            const next = selected ? swRegions.filter((item) => item !== region) : [...swRegions, region];
-                            stageCell("SW Schedule", selectedProject, "Regions Config", JSON.stringify(next));
-                          }}
-                          className={`h-7 rounded-full border px-3 text-[10px] font-semibold transition-colors ${selected ? "border-[#0066FF]/25 bg-[#EAF3FF] text-[#0066FF]" : "border-black/[0.07] bg-white text-[#718096]"}`}
-                        >
-                          {region}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-                <div className="overflow-x-auto">
-                  <table className="min-w-max border-separate border-spacing-0 text-center align-middle">
-                    <thead>
-                      <tr>
-                        {showSwRegionColumn && (
-                          <th className="sticky left-0 z-20 w-[78px] min-w-[78px] border-b border-r border-black/[0.07] bg-white px-3 py-3 text-center text-[10px] font-semibold uppercase tracking-[0.12em] text-[#8794AA]">Region</th>
-                        )}
-                        <th className={`sticky z-10 w-[78px] min-w-[78px] border-b border-r border-black/[0.07] bg-white px-3 py-3 text-center text-[10px] font-semibold uppercase tracking-[0.12em] text-[#8794AA] ${showSwRegionColumn ? "left-[78px]" : "left-0"}`}>Plan</th>
-                        {DOMAIN_MILESTONES[workspace as DomainWorkspace].map((milestone) => (
-                          <th key={milestone} className="h-12 w-[142px] min-w-[142px] border-b border-r border-black/[0.06] bg-white px-3 py-3 text-center align-middle text-[11px] font-semibold text-[#4A5A74] last:border-r-0">{milestone}</th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {displayedScheduleRegions.flatMap((region) =>
-                        (["POR", "CWV", "Gap"] as const).map((row, rowIndex) => (
-                        <tr key={`${region ?? domain.label}:${row}`}>
-                          {showSwRegionColumn && region && rowIndex === 0 && (
-                            <th rowSpan={3} className="sticky left-0 z-20 border-b border-r border-black/[0.07] bg-[#F5F8FC] px-2 py-3 text-center align-middle text-[11px] font-semibold text-[#26344E]">
-                              {payload?.tables[domain.schedule][selectedProject]?.[`Region ${region} Label`] || region}
-                            </th>
-                          )}
-                          <th className={`sticky z-10 h-14 border-b border-r border-black/[0.07] bg-[#FBFCFE] px-3 py-3 text-center align-middle text-[11px] font-semibold text-[#354158] ${showSwRegionColumn ? "left-[78px]" : "left-0"}`}>{row}</th>
-                          {DOMAIN_MILESTONES[workspace as DomainWorkspace].map((milestone) => {
-                            const porField = scheduleField(milestone, "POR", region);
-                            const cwvField = scheduleField(milestone, "CWV", region);
-                            const porValue = payload?.tables[domain.schedule][selectedProject]?.[porField] ?? "";
-                            const cwvValue = payload?.tables[domain.schedule][selectedProject]?.[cwvField] ?? "";
-                            const gap = scheduleGap(porValue, cwvValue);
-                            const field = row === "POR" ? porField : cwvField;
-                            const value = row === "POR" ? porValue : cwvValue;
-                            const key = `${domain.schedule}:${selectedProject}:${field}`;
-                            return (
-                              <td key={`${region ?? domain.label}:${row}:${milestone}`} className="h-14 border-b border-r border-black/[0.06] bg-white px-2 py-2 text-center align-middle last:border-r-0">
-                                {row === "Gap" ? (
-                                  gap == null ? null : (
-                                    <span className={`inline-flex min-w-10 justify-center rounded-md px-2 py-1 text-[11px] font-semibold tabular-nums ${gap < 0 ? "bg-[#FFE9E7] text-[#D93F3F]" : "bg-[#EAF8F0] text-[#208B59]"}`}>
-                                      {gap}
-                                    </span>
-                                  )
-                                ) : (
-                                  <div className="flex flex-col items-center justify-center">
-                                    <ScheduleDateInput
-                                      key={`${field}:${pageEditing}`}
-                                      value={value}
-                                      disabled={!pageEditing}
-                                      onChange={(nextValue) => stageCell(domain.schedule, selectedProject, field, nextValue)}
-                                    />
-                                    {savingKey === key && <span className="mt-1 block text-[8px] font-medium uppercase tracking-[0.1em] text-[#7B8BA4]">Saving</span>}
-                                  </div>
-                                )}
-                              </td>
-                            );
-                          })}
-                        </tr>
-                      ))) }
-                    </tbody>
-                  </table>
-                </div>
-              </div>
+              } /></div>
 
-              <div className="mt-5 grid gap-5 xl:grid-cols-[minmax(320px,1fr)_minmax(0,2fr)]">
-                <section className="min-w-0 rounded-2xl border border-black/[0.07] bg-white p-4 shadow-[0_18px_50px_-38px_rgba(11,18,32,0.55)]">
+              <div className={`mt-5 grid gap-5 ${showHeatmap?"xl:grid-cols-[minmax(320px,1fr)_minmax(0,2fr)]":""}`}>
+                {showHeatmap&&<section className="min-w-0 rounded-2xl border border-black/[0.07] bg-white p-4 shadow-[0_18px_50px_-38px_rgba(11,18,32,0.55)]">
                   <div className="flex flex-nowrap items-center gap-2 overflow-x-auto border-b border-black/[0.06] pb-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                     <p className="mr-auto text-[11px] font-semibold uppercase tracking-[0.16em] text-[#0066FF]">Heatmap</p>
-                    {(Object.keys(RISK_STYLE) as RiskLevel[]).map((risk) => (
+                    {pageEditing && HEATMAP_RISK_ORDER.map(risk => {
+                      const { label, tint } = heatmapRiskStyle(risk);
+                      return (
                       <button
-                        key={risk}
+                        key={risk ?? "unrated"}
                         type="button"
-                        draggable={pageEditing}
-                        onDragStart={() => setDraggedRisk(risk)}
-                        onDragEnd={() => setDraggedRisk(null)}
-                        className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1.5 text-[10px] font-semibold transition-transform ${pageEditing ? "cursor-grab active:cursor-grabbing" : "cursor-default"} ${draggedRisk === risk ? "scale-[1.03] border-[#0066FF]/35" : "border-black/[0.07]"}`}
-                        style={{ backgroundColor: RISK_STYLE[risk].tint, color: RISK_STYLE[risk].color }}
-                      >
-                        <span className="h-2 w-2 rounded-sm" style={{ backgroundColor: RISK_STYLE[risk].color }} />
-                        {RISK_STYLE[risk].label}
-                      </button>
-                    ))}
+                        aria-label={label}
+                        draggable
+                        onDragStart={event => {
+                          event.dataTransfer.effectAllowed = "copy";
+                          event.dataTransfer.setData(HEATMAP_RISK_DRAG_TYPE, risk ?? "unrated");
+                        }}
+                        className="size-5 shrink-0 cursor-grab rounded-[4px] border border-black/[0.07] active:cursor-grabbing"
+                        style={{ backgroundColor: tint }}
+                      />
+                    );})}
                   </div>
-                  {domain.heatmap === "SW Heatmap" && pageEditing && (
-                    <div className="mt-3 flex items-center gap-2 rounded-xl border border-black/[0.06] bg-[#F7F9FC] p-2">
+                  {pageEditing && <p className="mt-2 text-[10px] text-[#7A8799]">Click a card’s color dot to cycle its risk. Drag a card’s handle to reorder, or focus it and use the arrow keys.{domain.heatmap === "Camera Heatmap" ? " Camera cards stay within their group." : ""}</p>}
+                  {pageEditing && (
+                    <form onSubmit={event => {event.preventDefault(); addHeatmapItem();}} className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-black/[0.06] bg-[#F7F9FC] p-2">
                       <input
                         type="text"
                         value={newHeatmapItem}
                         onChange={(event) => setNewHeatmapItem(event.target.value)}
-                        onKeyDown={(event) => {
-                          if (event.key !== "Enter") return;
-                          event.preventDefault();
-                          const label = newHeatmapItem.trim();
-                          if (!label) return;
-                          const custom = [...swHeatmapConfig.custom, { id: `custom-${Date.now()}`, label, risk: "low" as const }];
-                          stageCell("SW Heatmap", selectedProject, "Options Config", JSON.stringify({ ...swHeatmapConfig, custom }));
-                          setNewHeatmapItem("");
-                        }}
+                        aria-label="New heatmap option"
                         placeholder="New heatmap option"
                         className="h-8 min-w-0 flex-1 rounded-lg border border-black/[0.08] bg-white px-2.5 text-[10px] text-[#26344E] outline-none focus:border-[#0066FF]/40"
                       />
+                      <div className="w-32 max-w-full">
+                        <AppleSelect ariaLabel="Heatmap group" value={groupChoice} onChange={setHeatmapGroupChoice} options={groupChoices} className="h-8 text-[10px]" />
+                      </div>
+                      {groupChoice === "new" && <input aria-label="New group name" placeholder="New group name" maxLength={64}
+                        value={newHeatmapGroup} onChange={event => setNewHeatmapGroup(event.target.value)}
+                        className="h-8 w-32 rounded-lg border border-black/[0.08] bg-white px-2.5 text-[10px]" />}
                       <button
-                        type="button"
-                        onClick={() => {
-                          const label = newHeatmapItem.trim();
-                          if (!label) return;
-                          const custom = [...swHeatmapConfig.custom, { id: `custom-${Date.now()}`, label, risk: "low" as const }];
-                          stageCell("SW Heatmap", selectedProject, "Options Config", JSON.stringify({ ...swHeatmapConfig, custom }));
-                          setNewHeatmapItem("");
-                        }}
-                        className="flex h-8 items-center gap-1 rounded-lg bg-[#0B1220] px-2.5 text-[10px] font-semibold text-white active:scale-[0.97]"
+                        type="submit"
+                        disabled={!newHeatmapItem.trim() || (groupChoice === "new" && !newHeatmapGroup.trim())}
+                        className="flex h-8 items-center gap-1 rounded-lg bg-[#0B1220] px-2.5 text-[10px] font-semibold text-white active:scale-[0.97] disabled:opacity-40"
                       >
                         <Plus size={12} weight="bold" aria-hidden="true" /> Add
                       </button>
-                    </div>
+                    </form>
                   )}
-                  {domain.heatmap === "Camera Heatmap" ? (
-                    <div className="mt-4 grid grid-cols-4 gap-2">
-                      {Object.entries(CAMERA_HEATMAP_GROUPS).map(([group, fields]) => (
-                        <div key={group} className="min-w-0 space-y-2">
-                          <p className="px-1 text-center text-[10px] font-semibold uppercase tracking-[0.14em] text-[#53627A]">{group}</p>
-                          {fields.map((display) => {
-                            const field = `${group} · ${display}`;
-                            const risk = (payload?.tables[domain.heatmap][selectedProject]?.[field] || "low") as RiskLevel;
-                            return (
-                              <HeatmapCell
-                                key={field}
-                                field={field}
-                                display={display}
-                                risk={risk}
-                                canEdit={pageEditing}
-                                onRiskDrop={(droppedField) => {
-                                  if (draggedRisk) stageCell(domain.heatmap, selectedProject, droppedField, draggedRisk);
-                                  setDraggedRisk(null);
-                                }}
-                              />
-                            );
-                          })}
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="mt-4 grid grid-cols-4 gap-2">
-                      {(SCHEDULE_TABLES[domain.heatmap] as readonly string[])
-                        .filter((field) => field !== "Project"
-                          && !field.endsWith(" Label")
-                          && field !== "Options Config"
-                          && (domain.heatmap !== "SW Heatmap" || !swHeatmapConfig.hidden.includes(field)))
-                        .map((field) => {
-                          const risk = (payload?.tables[domain.heatmap][selectedProject]?.[field] || "low") as RiskLevel;
-                          const display = domain.heatmap === "SW Heatmap"
-                            ? payload?.tables[domain.heatmap][selectedProject]?.[`${field} Label`] || field
-                            : field;
-                          return (
+                  {!heatmapHasVersion && !showBasicFormat && !pageEditing ? <p className="py-12 text-center text-[12px] text-[#8A95A8]">{selectedWeek ? "No Heatmap was saved for this week." : "No saved Heatmap report."}</p> : <div className="mt-4 space-y-4">
+                    {heatmapRows.map(({vertical,groups})=><div key={groups[0].group} className={vertical?"grid grid-flow-col auto-cols-[minmax(7rem,1fr)] gap-2 overflow-x-auto":undefined}>{groups.map(({group,fields})=>(
+                    <div key={group} className={vertical?"min-w-0 space-y-2":"grid grid-cols-4 gap-2"}>
+                      {groupedHeatmap&&<h3 className={(vertical?"text-center":"col-span-full text-left")+" text-[10px] font-semibold uppercase tracking-[0.14em] text-[#53627A]"}>{group||"Other"}</h3>}
+                      {fields.map((field) => {
+                        const customItem = heatmapConfig.custom.find(item => item.id === field);
+                        if (customItem) return (
+                          <HeatmapCell
+                            key={`${heatmapWeek}:${field}:${pageEditing}`}
+                            field={field}
+                            display={customItem.label}
+                            risk={customItem.risk}
+                            comment={heatmapComments[field] ?? ""}
+                            canEdit={pageEditing}
+                            canRename={pageEditing}
+                            reorderColumns={vertical?1:4}
+                            onReorderDrop={reorderHeatmapCard}
+                            onReorderMove={(source, offset) => moveHeatmapCardBy(source, offset, fields)}
+                            onCommentChange={(value) => stageHeatmapComment(field, value)}
+                            onRiskChange={risk => stageHeatmapConfig({ ...heatmapConfig, custom: heatmapConfig.custom.map(item => item.id === field ? { ...item, risk } : item) })}
+                            onLabelSave={(label) => renameCustomHeatmap(field,label)}
+                            onDelete={pageEditing ? () => stageHeatmapConfig(familyMap?.defaults.has(field)
+                              ? {...heatmapConfig,hidden:[...new Set([...heatmapConfig.hidden,field])]}
+                              : { ...heatmapConfig, custom: heatmapConfig.custom.filter(item => item.id !== field) }) : undefined}
+                          />
+                        );
+                        return (
                             <HeatmapCell
-                              key={field}
+                              key={`${heatmapWeek}:${field}:${pageEditing}`}
                               field={field}
-                              display={display}
-                              risk={risk}
+                              display={heatmapDisplayLabel(heatmapRecord[`${field} Label`], familyMap?.modules.find(m=>m.id===field)?.label??field)}
+                              risk={heatmapRisk(heatmapRecord[field])}
+                              comment={heatmapComments[field] ?? ""}
                               canEdit={pageEditing}
-                              canRename={domain.heatmap === "SW Heatmap" && pageEditing}
-                              onRiskDrop={(droppedField) => {
-                                if (draggedRisk) stageCell(domain.heatmap, selectedProject, droppedField, draggedRisk);
-                                setDraggedRisk(null);
-                              }}
+                              reorderColumns={vertical?1:4}
+                              onCommentChange={(value) => stageHeatmapComment(field, value)}
+                              canRename={pageEditing}
+                              onReorderDrop={reorderHeatmapCard}
+                              onReorderMove={(source, offset) => moveHeatmapCardBy(source, offset, fields)}
+                              onRiskChange={risk => stageCell(domain.heatmap, selectedProject, field, risk ?? "")}
                               onLabelSave={(label) => stageCell(domain.heatmap, selectedProject, `${field} Label`, label)}
-                              onDelete={domain.heatmap === "SW Heatmap" && pageEditing ? () => {
-                                const hidden = [...new Set([...swHeatmapConfig.hidden, field])];
-                                stageCell("SW Heatmap", selectedProject, "Options Config", JSON.stringify({ ...swHeatmapConfig, hidden }));
-                              } : undefined}
+                              onDelete={pageEditing ? () => stageHeatmapConfig({ ...heatmapConfig, hidden: [...new Set([...heatmapConfig.hidden, field])] }) : undefined}
                             />
-                          );
-                        })}
-                      {domain.heatmap === "SW Heatmap" && swHeatmapConfig.custom.map((item) => (
-                        <HeatmapCell
-                          key={item.id}
-                          field={item.id}
-                          display={item.label}
-                          risk={item.risk}
-                          canEdit={pageEditing}
-                          canRename={pageEditing}
-                          onRiskDrop={() => {
-                            if (!draggedRisk) return;
-                            const custom = swHeatmapConfig.custom.map((option) => option.id === item.id ? { ...option, risk: draggedRisk } : option);
-                            stageCell("SW Heatmap", selectedProject, "Options Config", JSON.stringify({ ...swHeatmapConfig, custom }));
-                            setDraggedRisk(null);
-                          }}
-                          onLabelSave={(label) => {
-                            const custom = swHeatmapConfig.custom.map((option) => option.id === item.id ? { ...option, label } : option);
-                            stageCell("SW Heatmap", selectedProject, "Options Config", JSON.stringify({ ...swHeatmapConfig, custom }));
-                          }}
-                          onDelete={pageEditing ? () => {
-                            const custom = swHeatmapConfig.custom.filter((option) => option.id !== item.id);
-                            stageCell("SW Heatmap", selectedProject, "Options Config", JSON.stringify({ ...swHeatmapConfig, custom }));
-                          } : undefined}
-                        />
-                      ))}
+                        );
+                      })}
                     </div>
-                  )}
-                </section>
+                    ))}</div>)}</div>}
+                </section>}
 
                 <section className="min-w-0 rounded-2xl border border-black/[0.07] bg-[#FBFCFE] p-4">
-                  <div className="mb-4 border-b border-black/[0.06] pb-3">
+                  <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-black/[0.06] pb-3">
                     <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#0066FF]">Executive summaries &amp; issues</p>
+                    {pageEditing && <div className="flex items-center gap-2">
+                      {!!issueBlockConfig?.hidden.length && <button type="button" className="rounded-lg px-3 py-1.5 text-[11px] font-medium text-[#526078] hover:bg-[#EEF2F8]" onClick={() => stageIssueBlocks(config => ({ ...config, hidden: [] }))}>Restore deleted ({issueBlockConfig.hidden.length})</button>}
+                      <button type="button" className="flex items-center gap-1 rounded-lg bg-[#EDF3FF] px-3 py-1.5 text-[11px] font-semibold text-[#2563EB] hover:bg-[#E4EDFF]" onClick={() => stageIssueBlocks(config => ({ ...config, custom: [...config.custom, { id: `custom:${crypto.randomUUID()}`, title: "", body: "", format: "" }] }))}><Plus size={13} /> Add text block</button>
+                    </div>}
                   </div>
-                  <div className="space-y-3">
-                    {ISSUE_FIELDS[domain.issues].map((field) => (
+                  <Reorder.Group as="div" axis="y" values={visibleIssueBlocks.map(block => block.id)} onReorder={ids => { if (pageEditing) reorderIssueBlocks(ids); }} className="space-y-3">
+                    {(issuesHasVersion || showBasicFormat || pageEditing) && visibleIssueBlocks.map((block) => (
                       <IssueEditor
-                        key={`${domain.issues}:${selectedProject}:${field}`}
-                        field={field}
+                        key={`${domain.issues}:${selectedProject}:${issuesWeek}:${block.id}`}
+                        field={block.field ?? block.id}
                         sheet={domain.issues}
                         project={selectedProject}
-                        value={payload?.tables[domain.issues][selectedProject]?.[field] ?? ""}
-                        formatValue={payload?.tables[domain.issues][selectedProject]?.[`${field} Format`] ?? ""}
+                        value={block.body}
+                        formatValue={block.format}
+                        title={block.title}
                         canEdit={pageEditing}
-                        onSave={stageCell}
+                        reorderId={pageEditing ? block.id : undefined}
+                        onMove={pageEditing ? offset => moveIssueBlockBy(block.id, offset) : undefined}
+                        onTitleChange={pageEditing ? title => stageIssueBlocks(config => block.field
+                          ? { ...config, titles: { ...config.titles, [block.field!]: title } }
+                          : { ...config, custom: config.custom.map(item => item.id === block.id ? { ...item, title } : item) }) : undefined}
+                        onDelete={pageEditing ? () => stageIssueBlocks(config => ({ ...config, hidden: [...new Set([...config.hidden, block.id])] })) : undefined}
+                        onSave={block.field ? stageCell : (_sheet, _project, field, value) => stageIssueBlocks(config => ({ ...config, custom: config.custom.map(item => item.id === block.id
+                          ? { ...item, [field.endsWith(" Format") ? "format" : "body"]: value }
+                          : item) }))}
                       />
                     ))}
-                  </div>
+                    {!issuesHasVersion && !showBasicFormat && !pageEditing ? <p className="py-8 text-center text-[12px] text-[#8A95A8]">{selectedWeek ? "No executive summary or issues were saved for this week." : "No saved executive summary or issues report."}</p> : !visibleIssueBlocks.length && <p className="py-8 text-center text-[12px] text-[#8A95A8]">No text blocks are visible. {pageEditing ? "Add a block or restore deleted blocks." : "Choose Edit to add a block."}</p>}
+                  </Reorder.Group>
                 </section>
               </div>
             </motion.div>
@@ -1850,120 +1518,106 @@ export default function SchedulePage() {
               </motion.div>
             ))}
         </AnimatePresence>
-      </main>
+        </div>
+      </main></WorkspaceReadsContext.Provider>
       </motion.section>
 
       {((workspace === "overview" && canEdit) || (domain && selectedProject && domainEditAllowed)) && (
-        <div className="fixed bottom-6 right-6 z-40 flex items-end gap-2">
-          {workspace === "overview" && overviewEditing && (
-            <div className="relative">
-              <AnimatePresence>
-                {projectDockOpen && (
-                  <motion.div
-                    initial={{ opacity: 0, scale: 0.88, y: 18, filter: "blur(8px)" }}
-                    animate={{ opacity: 1, scale: 1, y: 0, filter: "blur(0px)" }}
-                    exit={{ opacity: 0, scale: 0.9, y: 14, filter: "blur(6px)" }}
-                    transition={{ type: "spring", stiffness: 360, damping: 30 }}
-                    style={{ transformOrigin: "bottom right" }}
-                    className="absolute bottom-[60px] right-0 w-[300px] overflow-hidden rounded-[24px] border border-white/70 bg-white/80 p-3 shadow-[0_24px_70px_-22px_rgba(11,18,32,0.45)] backdrop-blur-2xl"
-                  >
-                    <div className="flex items-center justify-between px-2 pb-2 pt-1">
-                      <div>
-                        <p className="text-[12px] font-semibold text-[#172033]">All projects</p>
-                        <p className="mt-0.5 text-[10px] text-[#7A879C]">Drag into Project Stage</p>
-                      </div>
-                      <span className="rounded-full bg-[#EEF4FF] px-2 py-1 text-[10px] font-semibold text-[#0066FF]">
-                        {roadmapProjects.length}
-                      </span>
-                    </div>
-                    <label className="relative mb-2 block px-1">
-                      <MagnifyingGlass
-                        size={15}
-                        weight="bold"
-                        aria-hidden="true"
-                        className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-[#8794AA]"
-                      />
-                      <input
-                        type="search"
-                        value={projectDockQuery}
-                        onChange={(event) => setProjectDockQuery(event.target.value)}
-                        placeholder="Search projects"
-                        aria-label="Search all projects"
-                        className="h-10 w-full rounded-xl border border-black/[0.07] bg-white/75 pl-9 pr-3 text-[12px] text-[#172033] outline-none transition focus:border-[#80AEFF] focus:bg-white focus:ring-4 focus:ring-[#0066FF]/10"
-                      />
-                    </label>
-                    <div className="max-h-[min(52vh,430px)] space-y-2 overflow-y-auto p-1">
-                      {dockProjects.length === 0 ? (
-                        <div className="rounded-2xl bg-black/[0.035] px-4 py-5 text-center text-[11px] leading-5 text-[#7A879C]">
-                          {roadmapProjects.length === 0 ? "No Roadmap projects found." : "No matching projects."}
-                        </div>
-                      ) : (
-                        dockProjects.map((project, index) => (
-                          <motion.div
-                            key={project}
-                            initial={{ opacity: 0, y: 10, scale: 0.96 }}
-                            animate={{ opacity: 1, y: 0, scale: 1 }}
-                            transition={{ type: "spring", stiffness: 420, damping: 32, delay: Math.min(index * 0.025, 0.2) }}
-                          >
-                            <ProjectPill project={project} canEdit onStart={setDraggedProject} onOpen={openProject} />
-                          </motion.div>
-                        ))
-                      )}
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-              <motion.button
-                type="button"
-                aria-label={projectDockOpen ? "Close all projects" : "Open all projects"}
-                aria-expanded={projectDockOpen}
-                onClick={() => {
-                  if (projectDockOpen) setProjectDockQuery("");
-                  setProjectDockOpen((open) => !open);
-                }}
-                whileTap={{ scale: 0.92 }}
-                className="relative grid h-12 w-12 place-items-center rounded-full border border-white/80 bg-[#111827]/95 text-white shadow-[0_14px_34px_-12px_rgba(11,18,32,0.55)] backdrop-blur-xl"
-              >
-                {!projectDockOpen && roadmapProjects.length > 0 && (
-                  <span className="absolute -right-0.5 -top-0.5 min-w-5 rounded-full border-2 border-[#F7F9FC] bg-[#0066FF] px-1 text-center text-[9px] font-semibold leading-4 text-white">
-                    {roadmapProjects.length}
-                  </span>
-                )}
-                <motion.span
-                  animate={{ rotate: projectDockOpen ? 45 : 0 }}
-                  transition={{ type: "spring", stiffness: 420, damping: 28 }}
-                  className="block text-[27px] font-light leading-none"
-                >
-                  +
-                </motion.span>
-              </motion.button>
-            </div>
-          )}
-          {domain && selectedProject && pageEditing && Object.keys(pendingEdits).length > 0 && (
+        <div className="workspace-floating-actions flex items-center gap-2">
+          {domain && selectedProject && pageEditing && (Object.keys(pendingEdits).length > 0 || scheduleDirty) && (
             <span className="flex h-9 items-center rounded-full bg-[#FFF3D8] px-3 text-[11px] font-semibold text-[#9A6418] shadow-[0_10px_26px_-12px_rgba(154,100,24,0.4)]">
-              {Object.keys(pendingEdits).length} unsaved
+              {Object.keys(pendingEdits).length + Number(scheduleDirty)} unsaved
             </span>
           )}
+          {(overviewEditing || pageEditing) && <button type="button" disabled={savingPage} onClick={() => {
+            resetPageEditor();
+            setOverviewEditing(false);
+            setScheduleMenu(null);
+            setDraggedStatus(null);
+            setMessage(null);
+          }} className="h-12 rounded-full border border-black/[0.07] bg-white px-6 text-[14px] font-semibold text-[#526078] shadow-[0_12px_30px_-8px_rgba(15,23,42,0.15)] transition-colors hover:bg-[#F1F4F8] disabled:opacity-60">Cancel</button>}
           <motion.button
+            ref={saveButtonRef}
             type="button"
-            whileTap={{ scale: 0.94 }}
-            disabled={savingPage}
+            disabled={savingPage || !!(domain && (!heatmapVersions || !issuesVersions))}
             onClick={() => {
               if (workspace === "overview") {
                 setOverviewEditing((current) => !current);
-                setProjectDockOpen(false);
-                setProjectDockQuery("");
+                setScheduleMenu(null);
                 return;
               }
-              if (pageEditing) void savePageChanges();
-              else setPageEditing(true);
+              if (pageEditing) {
+                setMessage(null);
+                setSaveWeek(currentStatusWeek());
+                setSaveConfirmOpen(true);
+              }
+              else {
+                setScheduleMenu(null);
+                if (domain) liveStatusBeforeEdit.current = {
+                  schedule: { ...payload?.tables[domain.schedule][selectedProject] },
+                  heatmap: { ...payload?.tables[domain.heatmap][selectedProject] },
+                  issues: { ...payload?.tables[domain.issues][selectedProject] },
+                };
+                if (domain && !selectedWeek) setStatusDrafts(current => ({ ...current,
+                  [statusDraftKey(domain.heatmap, selectedProject, "")]: { ...payload?.tables[domain.heatmap][selectedProject] },
+                  [statusDraftKey(domain.issues, selectedProject, "")]: { ...payload?.tables[domain.issues][selectedProject] },
+                }));
+                setPageEditing(true);
+              }
             }}
-            className={`flex h-12 items-center gap-2 rounded-full px-6 text-[13px] font-semibold text-white shadow-[0_14px_34px_-12px_rgba(11,18,32,0.45)] transition-colors disabled:opacity-60 ${overviewEditing || pageEditing ? "bg-[#0B1220]" : "bg-[#2563EB] hover:bg-[#1D4ED8]"}`}
+            className={`flex h-12 items-center gap-2 rounded-full px-6 text-[14px] font-semibold text-white shadow-[0_12px_30px_-8px_rgba(15,23,42,0.35)] transition-all duration-200 hover:-translate-y-0.5 disabled:opacity-60 ${overviewEditing || pageEditing ? "bg-[#0B1220] hover:bg-[#1F2937]" : "bg-[#2563EB] hover:bg-[#1d4ed8]"}`}
           >
             {overviewEditing || pageEditing ? <Check size={15} weight="bold" aria-hidden="true" /> : <PencilSimple size={15} weight="bold" aria-hidden="true" />}
-            {savingPage ? "Saving…" : workspace === "overview" ? (overviewEditing ? "Done" : "Edit") : (pageEditing ? "Save" : "Edit")}
+            {savingPage ? "Saving…" : workspace === "overview" ? (overviewEditing ? "Save" : "Edit") : (pageEditing ? "Save" : "Edit")}
           </motion.button>
         </div>
+      )}
+
+      {typeof document !== "undefined" && createPortal(
+        <AnimatePresence>
+          {saveConfirmOpen && domain && (
+            <motion.div
+              key="status-save-confirmation"
+              className="fixed inset-0 z-[100] flex items-center justify-center bg-[#0B1220]/30 p-4 backdrop-blur-[4px]"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onMouseDown={event => { if (event.target === event.currentTarget && !savingPage) { setSaveConfirmOpen(false); saveButtonRef.current?.focus(); } }}
+            >
+              <motion.section
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="status-save-title"
+                aria-describedby="status-save-description"
+                initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 10, scale: 0.98 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.985 }}
+                transition={{ duration: reduceMotion ? 0.12 : 0.2, ease: "easeOut" }}
+                onKeyDown={event => {
+                  if (event.key !== "Tab") return;
+                  const weekTrigger = event.currentTarget.querySelector<HTMLButtonElement>(".apple-date-trigger");
+                  if (event.shiftKey && document.activeElement === weekTrigger) { event.preventDefault(); confirmSaveRef.current?.focus(); }
+                  if (!event.shiftKey && document.activeElement === confirmSaveRef.current) { event.preventDefault(); weekTrigger?.focus(); }
+                }}
+                className="max-h-[calc(100dvh-32px)] w-full max-w-[430px] overflow-y-auto overscroll-contain rounded-[22px] border border-white/80 bg-white/95 p-6 shadow-[0_32px_90px_-30px_rgba(11,18,32,0.5)] backdrop-blur-2xl"
+              >
+                <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-[#58739A]">{domain.label} status · {selectedProject}</p>
+                <h2 id="status-save-title" className="mt-2 text-[21px] font-semibold tracking-[-0.025em] text-[#0B1220]">Save to {statusWeekNumber(saveWeek)}?</h2>
+                <p id="status-save-description" className="mt-2 text-[13px] font-medium text-[#40506A]">{statusWeekLabel(saveWeek).replaceAll("-", "/")}</p>
+                <p className="mt-5 text-[11px] font-semibold text-[#526078]">Choose save week</p>
+                <AppleDatePicker inlineCalendar ariaLabel="Choose save week" value={saveWeek} disabled={savingPage} onChange={date => { const week = statusWeekStart(date); if (week) { setSaveWeek(week); setMessage(null); } }} max={statusWeekLabel(thisWeek).split(' — ')[1]} className="mt-2 [&_.apple-date-trigger]:h-10" />
+                {saveWeek !== selectedWeek && (heatmapVersions?.[saveWeek] || issuesVersions?.[saveWeek]) && <p className="mt-3 rounded-xl bg-[#FFF5DC] px-3 py-2 text-[11px] text-[#8B5A12]">This week already has a saved status. Confirming will replace its Heatmap and text blocks with the version currently shown.</p>}
+                <p className="mt-3 text-[12px] leading-5 text-[#718096]">{showHeatmap?"Heatmap and Executive summaries & issues":"Executive summaries & issues"} will be saved to this weekly version. Schedule changes update the shared live schedule.</p>
+                {message && <p role="alert" className="mt-3 rounded-xl bg-[#FFF4F4] px-3 py-2 text-[11px] text-[#A3323B]">{message}</p>}
+                <div className="mt-6 flex justify-end gap-2">
+                  <button ref={cancelSaveRef} type="button" disabled={savingPage} onClick={() => { setSaveConfirmOpen(false); saveButtonRef.current?.focus(); }} className="h-10 rounded-xl bg-[#F1F4F8] px-4 text-[12px] font-semibold text-[#526078] transition-colors hover:bg-[#E8EDF4] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8BADE4] disabled:opacity-50">Cancel</button>
+                  <button ref={confirmSaveRef} type="button" disabled={savingPage} onClick={async () => { if (await savePageChanges(saveWeek)) { setSaveConfirmOpen(false); saveButtonRef.current?.focus(); } }} className="h-10 rounded-xl bg-[#0B1220] px-4 text-[12px] font-semibold text-white transition-colors hover:bg-[#26344E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8BADE4] disabled:opacity-50">{savingPage ? "Saving…" : "Confirm save"}</button>
+                </div>
+              </motion.section>
+            </motion.div>
+          )}
+        </AnimatePresence>,
+        document.body,
       )}
 
       {scheduleMenu && createPortal(
@@ -2012,8 +1666,6 @@ export default function SchedulePage() {
             candidateProjects={comparisonCandidateProjects}
             query={compareQuery}
             sheet={domain.schedule}
-            milestones={DOMAIN_MILESTONES[workspace as DomainWorkspace]}
-            records={payload?.tables[domain.schedule] ?? {}}
             projectMeta={payload?.projectMeta ?? {}}
             onQueryChange={setCompareQuery}
             onToggleProject={(project) => setCompareProjects((current) => current.includes(project) ? current.filter((item) => item !== project) : [...current, project])}

@@ -1,5 +1,8 @@
 import { google, type sheets_v4 } from "googleapis";
-import { ACCESS_PAGES, type AccessPermission } from "@/lib/access-pages";
+import { ACCESS_PAGES, isViewOnlyAccessPage, type AccessPermission } from "@/lib/access-pages";
+import { createReadCache } from "@/lib/read-cache";
+import { approvalKey, validPackageScopes, type PermissionPackage } from "./approval-packages";
+import { availablePermissions } from "./access-pages";
 
 const CACHE_TTL_MS = 30_000;
 const REQUESTS_SHEET = "Requests";
@@ -41,7 +44,14 @@ export interface AccessProfile {
  */
 const CODE_OWNER_EMAILS = ["yuanyl10@motorola.com"];
 
-let accessCache: { at: number; rows: AccessRequestRecord[] } | null = null;
+export function isAdministrationOwner(email: string | null | undefined): boolean {
+  return CODE_OWNER_EMAILS.includes(email?.trim().toLowerCase() ?? "");
+}
+
+export function canReviewAccessRequest(row: Pick<AccessRequestRecord, "role" | "page">, reviewer: string) {
+  return (row.role !== "admin" && row.page !== "*") || isAdministrationOwner(reviewer);
+}
+
 let sheetClient: sheets_v4.Sheets | null = null;
 
 function getSheets(): sheets_v4.Sheets {
@@ -111,20 +121,38 @@ function requireSpreadsheetId(): string {
 }
 
 export function invalidateAccessCache(): void {
-  accessCache = null;
+  accessReadCache.invalidate();
 }
 
-export async function listAccessRequests(): Promise<AccessRequestRecord[]> {
-  if (accessCache && Date.now() - accessCache.at < CACHE_TTL_MS) return accessCache.rows;
-  await ensureHeaders();
+const accessReadCache = createReadCache(CACHE_TTL_MS, async (): Promise<AccessRequestRecord[]> => {
   const id = requireSpreadsheetId();
   const res = await getSheets().spreadsheets.values.get({
     spreadsheetId: id,
-    range: `${REQUESTS_SHEET}!A1:L2000`,
+    range: `${REQUESTS_SHEET}!A:L`,
   });
-  const rows = parseRows(res.data.values ?? []);
-  accessCache = { at: Date.now(), rows };
-  return rows;
+  const values = res.data.values ?? [];
+  if (!REQUEST_HEADERS.every((header, index) => values[0]?.[index] === header)) {
+    await getSheets().spreadsheets.values.update({
+      spreadsheetId: id,
+      range: `${REQUESTS_SHEET}!A1:L1`,
+      valueInputOption: "RAW",
+      requestBody: { values: [[...REQUEST_HEADERS]] },
+    });
+  }
+  return parseRows(values);
+}, 5_000);
+
+export function listAccessRequests(fresh = false): Promise<AccessRequestRecord[]> {
+  if (fresh) invalidateAccessCache();
+  return accessReadCache.get();
+}
+
+// Deleting a sheet row renumbers later requests. Keep each check and write together on this instance.
+let pendingWrite = Promise.resolve();
+export function withApprovalWrite<T>(write: () => Promise<T>): Promise<T> {
+  const result = pendingWrite.then(write);
+  pendingWrite = result.then(() => {}, () => {});
+  return result;
 }
 
 export async function getAccessProfile(email: string): Promise<AccessProfile> {
@@ -133,11 +161,12 @@ export async function getAccessProfile(email: string): Promise<AccessProfile> {
   if (!e) return { email: e, role: "user", canSignIn: false, permissions };
   if (ownerEmails().has(e)) return { email: e, role: "super_admin", canSignIn: true, permissions: { "*": "edit" } };
   if (envEmails("ADMIN_EMAILS").includes(e)) return { email: e, role: "admin", canSignIn: true, permissions: { "*": "edit" } };
-  if (envEmails("EDITOR_EMAILS").includes(e)) return { email: e, role: "user", canSignIn: true, permissions: { "*": "edit" } };
+  const legacyEditor = envEmails("EDITOR_EMAILS").includes(e);
 
   try {
     const approved = (await listAccessRequests()).filter((row) => row.email === e && row.status === "Approved");
     const role: AccessRole = approved.some((row) => row.role === "admin") ? "admin" : "user";
+    if (legacyEditor) return { email: e, role, canSignIn: true, permissions: { "*": "edit" } };
     for (const row of approved) {
       const current = permissions[row.page];
       if (!current || row.permission === "edit") permissions[row.page] = row.permission;
@@ -145,8 +174,9 @@ export async function getAccessProfile(email: string): Promise<AccessProfile> {
     if (role === "admin") permissions["*"] = "edit";
     return { email: e, role, canSignIn: approved.length > 0, permissions };
   } catch (err) {
-    console.error("[access-approval] 读取审批表失败", err);
-    return { email: e, role: "user", canSignIn: false, permissions };
+    if (legacyEditor) return { email: e, role: "user", canSignIn: true, permissions: { "*": "edit" } };
+    console.error("[access-approval] 读取审批表失败");
+    throw err;
   }
 }
 
@@ -156,9 +186,20 @@ export async function isApprovedUser(email: string): Promise<boolean> {
 
 export function permissionFor(profile: AccessProfile, page: string): AccessPermission | null {
   const direct = profile.permissions[page] ?? profile.permissions["*"] ?? null;
+  if (isViewOnlyAccessPage(page)) return direct ? "view" : null;
   if (direct) return direct;
+  if (page === "resource" && ["resource-pdi-ii", "resource-pdiii", "resource-pdiv"].some((scope) => profile.permissions[scope])) return "view";
+  if (["resource-pdi-ii", "resource-pdiii", "resource-pdiv"].includes(page)) return profile.permissions.resource ?? null;
   if (page === "schedule" && ["schedule-hw", "schedule-sw", "schedule-camera"].some((scope) => profile.permissions[scope])) {
     return "view";
+  }
+  if (page === "component") {
+    // Legacy Details Add grants now inherit the merged Details edit-and-add permission.
+    const legacyDetails = profile.permissions["component-add"];
+    if (legacyDetails) return legacyDetails;
+    if (Object.keys(profile.permissions).some((scope) =>
+      scope.startsWith("component-header-") || ["component-aggregated", "component-columns"].includes(scope),
+    )) return "view";
   }
   return null;
 }
@@ -208,9 +249,10 @@ export async function setAdministrator(email: string, enabled: boolean, reviewer
   const normalized = email.trim().toLowerCase();
   if (!normalized) throw new Error("邮箱不能为空");
   if (!enabled) {
-    const rows = (await listAccessRequests()).filter((row) => row.email === normalized && row.role === "admin" && row.status === "Approved");
-    for (const row of rows) await reviewAccessRequest(row.row, "Denied", reviewer);
-    return;
+    return withApprovalWrite(async () => {
+      const rows = (await listAccessRequests(true)).filter((row) => row.email === normalized && row.role === "admin" && row.status === "Approved");
+      for (const row of rows) await reviewAccessRequest(row.row, "Denied", reviewer);
+    });
   }
   const now = new Date().toISOString();
   await getSheets().spreadsheets.values.append({
@@ -246,42 +288,101 @@ export async function appendAccessRequests(inputs: Array<{
   invalidateAccessCache();
 }
 
-export async function grantAccessDirectly(input: {
-  email: string;
-  page: string;
-  permission: AccessPermission;
-  reviewer: string;
-}): Promise<void> {
-  await ensureHeaders();
+export function accessiblePageIds(profile: AccessProfile): string[] {
+  if (profile.permissions["*"]) return ACCESS_PAGES.map((page) => page.id);
+  return ACCESS_PAGES.filter((page) => permissionFor(profile, page.id)).map((page) => page.id);
+}
+
+export class ApprovalConflict extends Error {}
+
+async function freshRequestRows() {
+  const result = await getSheets().spreadsheets.values.get({ spreadsheetId: requireSpreadsheetId(), range: "Requests!A:L" });
+  return parseRows(result.data.values ?? []);
+}
+
+export async function approveSelected(keys: string[], reviewer: string) {
+  const current = new Map((await freshRequestRows()).map(row => [approvalKey(row), row]));
   const now = new Date().toISOString();
-  const normalizedEmail = input.email.trim().toLowerCase();
-  const displayName = normalizedEmail.split("@")[0] || "Organization member";
-  await getSheets().spreadsheets.values.append({
-    spreadsheetId: requireSpreadsheetId(),
-    range: `${REQUESTS_SHEET}!A:L`,
-    valueInputOption: "RAW",
-    insertDataOption: "INSERT_ROWS",
-    requestBody: {
-      values: [[
-        now,
-        displayName,
-        normalizedEmail,
-        "",
-        "Direct access granted by administrator",
-        "Approved",
-        input.page,
-        input.permission,
-        "user",
-        input.reviewer,
-        now,
-        crypto.randomUUID(),
-      ]],
-    },
+  const data = keys.flatMap(key => {
+    const row = current.get(key);
+    if (!row || row.status !== "Pending") throw new ApprovalConflict("A selected request has changed. Refresh and review your selection.");
+    if (!canReviewAccessRequest(row, reviewer) || !availablePermissions(row.page).includes(row.permission))
+      throw new ApprovalConflict("A selected request has an unsupported permission or role. Review it individually.");
+    return [{ range: `Requests!F${row.row}`, values: [["Approved"]] }, { range: `Requests!J${row.row}:K${row.row}`, values: [[reviewer, now]] }];
   });
+  await getSheets().spreadsheets.values.batchUpdate({ spreadsheetId: requireSpreadsheetId(), requestBody: { valueInputOption: "RAW", data } });
   invalidateAccessCache();
 }
 
-export function accessiblePageIds(profile: AccessProfile): string[] {
-  if (profile.permissions["*"]) return ACCESS_PAGES.map((page) => page.id);
-  return ACCESS_PAGES.filter((page) => profile.permissions[page.id]).map((page) => page.id);
+const PACKAGE_SHEET = "Permission Packages";
+const packageRange = "'Permission Packages'!A:D";
+async function accessSheets() {
+  const { data } = await getSheets().spreadsheets.get({ spreadsheetId: requireSpreadsheetId(), fields: "sheets.properties(sheetId,title)" });
+  return data.sheets?.map(sheet => sheet.properties) ?? [];
+}
+
+export async function deletePendingRequest(target: AccessRequestRecord): Promise<void> {
+  if (target.status !== "Pending" || !Number.isInteger(target.row) || target.row < 2) {
+    throw new ApprovalConflict("Only pending requests can be deleted.");
+  }
+  const sheetId = (await accessSheets()).find(sheet => sheet?.title === REQUESTS_SHEET)?.sheetId;
+  if (sheetId == null) throw new Error("Requests sheet not found");
+  await getSheets().spreadsheets.batchUpdate({
+    spreadsheetId: requireSpreadsheetId(),
+    requestBody: { requests: [{ deleteDimension: { range: {
+      sheetId, dimension: "ROWS", startIndex: target.row - 1, endIndex: target.row,
+    } } }] },
+  }, { retry: false });
+  invalidateAccessCache();
+}
+
+// Reading the admin UI never creates a sheet. Create it only when saving the first package.
+export async function listPermissionPackages(): Promise<PermissionPackage[]> {
+  if (!(await accessSheets()).some(s => s?.title === PACKAGE_SHEET)) return [];
+  const { data } = await getSheets().spreadsheets.values.get({ spreadsheetId: requireSpreadsheetId(), range: packageRange });
+  return (data.values ?? []).slice(1).map(([id, name, json, published]) => {
+    const scopes: unknown = JSON.parse(json);
+    if (!validPackageScopes(scopes)) throw new Error("Invalid stored permission package");
+    return { id, name, scopes, published: String(published).toLowerCase() === "true" };
+  });
+}
+
+const publicPackages = createReadCache(30_000, async () => (await listPermissionPackages()).filter(p => p.published));
+export const listPublishedPackages = () => publicPackages.get();
+
+export async function savePermissionPackage(name: string, scopes: PermissionPackage["scopes"], published: boolean | undefined, id?: string) {
+  const spreadsheetId = requireSpreadsheetId(), sheets = getSheets().spreadsheets;
+  const packages = await listPermissionPackages();
+  const index = packages.findIndex(p => p.id === id);
+  if (id && index < 0) throw new ApprovalConflict("Package no longer available.");
+  if (packages.some(p => p.id !== id && p.name.toLowerCase() === name.toLowerCase())) throw new ApprovalConflict("A package with that name already exists.");
+  const pkg = { id: id ?? crypto.randomUUID(), name, scopes, published: published ?? packages[index]?.published ?? false };
+  if (!packages.length && !(await accessSheets()).some(s => s?.title === PACKAGE_SHEET)) {
+    await sheets.batchUpdate({ spreadsheetId, requestBody: { requests: [{ addSheet: { properties: { title: PACKAGE_SHEET } } }] } });
+  }
+  const header = [["package_id", "name", "permissions_json", "published"]];
+  const values = [[pkg.id, name, JSON.stringify(scopes), pkg.published]];
+  if (id) {
+    const n = index + 2;
+    await sheets.values.batchUpdate({ spreadsheetId, requestBody: { valueInputOption: "RAW", data: [
+      { range: "'Permission Packages'!A1:D1", values: header },
+      published === undefined ? { range: `'Permission Packages'!A${n}:C${n}`, values: [values[0].slice(0,3)] } : { range: `'Permission Packages'!A${n}:D${n}`, values },
+    ] } });
+  } else {
+    await sheets.values.update({ spreadsheetId, range: "'Permission Packages'!A1:D1", valueInputOption: "RAW", requestBody: { values: header } });
+    await sheets.values.append({ spreadsheetId, range: packageRange, valueInputOption: "RAW", requestBody: { values } });
+  }
+  publicPackages.invalidate();
+  return pkg;
+}
+
+export async function setPackageVisibility(id: string, published: boolean) {
+  const packages = await listPermissionPackages();
+  const index = packages.findIndex(pkg => pkg.id === id);
+  if (index < 0) throw new ApprovalConflict("Package no longer available.");
+  await getSheets().spreadsheets.values.batchUpdate({ spreadsheetId: requireSpreadsheetId(), requestBody: { valueInputOption: "RAW", data: [
+    { range: "'Permission Packages'!D1", values: [["published"]] },
+    { range: `'Permission Packages'!D${index + 2}`, values: [[published]] },
+  ] } });
+  publicPackages.invalidate();
 }

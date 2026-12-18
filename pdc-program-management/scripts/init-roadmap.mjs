@@ -1,3 +1,4 @@
+import './lib/pdc-maintenance-env.mjs';
 // 初始化 Roadmap 工作表:默认 Price(33 个)+ 默认年月表头(2020-01 ~ 2027-12)
 // 用法: node scripts/init-roadmap.mjs
 // 注意:默认值与 src/lib/constants.ts 的 DEFAULT_PRICES / generateDefaultMonths 保持同步
@@ -14,6 +15,8 @@ if (!SPREADSHEET_ID) {
   process.exit(1);
 }
 const SHEET = "Roadmap";
+const currentHeader = await sheets.spreadsheets.values.get({ spreadsheetId: SPREADSHEET_ID, range: `${SHEET}!A1` });
+if (currentHeader.data.values?.[0]?.[0] === 'entry_id') throw new Error('Roadmap has migrated to relational storage. Legacy initialization is disabled.');
 
 const DEFAULT_PRICES = [
   "1899", "1599", "1499", "999", "899", "799", "699", "599", "565", "499",

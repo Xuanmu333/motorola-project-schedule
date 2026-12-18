@@ -1,7 +1,9 @@
 import { auth } from "@/auth";
+import { ACCESS_PAGES } from "@/lib/access-pages";
 import {
   accessiblePageIds,
   getAccessProfile,
+  isAdministrationOwner,
   permissionFor,
   type AccessRole,
 } from "@/lib/access-approval";
@@ -12,6 +14,7 @@ export interface EditSession {
   canAccess: boolean;
   canEdit: boolean;
   accessiblePages: string[];
+  grantedPermissions: Record<string, "view" | "edit">;
 }
 
 /**
@@ -33,15 +36,21 @@ export async function getEditSession(page = "*"): Promise<EditSession | null> {
     canAccess: page === "*" ? profile.canSignIn : permission !== null,
     canEdit: permission === "edit",
     accessiblePages: accessiblePageIds(profile),
+    grantedPermissions: Object.fromEntries(ACCESS_PAGES.flatMap(({ id }) => {
+      const granted = permissionFor(profile, id);
+      return granted ? [[id, granted]] : [];
+    })),
   };
 }
 
 /** API 路由用:要求已登录且有编辑权限,否则返回 401/403 响应 */
-export async function requireEditor(page = "*"): Promise<
+export async function requireEditor(page = "*", allowProjectRename = false): Promise<
   | { ok: true; session: EditSession }
   | { ok: false; response: Response }
 > {
-  const session = await getEditSession(page);
+  let session: EditSession | null;
+  try { session = await getEditSession(page); }
+  catch { return { ok: false, response: Response.json({ error: "权限服务暂时不可用，请稍后重试" }, { status: 503 }) }; }
   if (!session) {
     return {
       ok: false,
@@ -57,6 +66,14 @@ export async function requireEditor(page = "*"): Promise<
       ),
     };
   }
+  if (!allowProjectRename && /^(roadmap|schedule(?:-|$)|resource-|prototype$|component|function-|toolbox-schedule-generate$)/.test(page)) {
+    try {
+      const { assertProjectWritesAvailable } = await import("@/lib/project-rename-store");
+      await assertProjectWritesAvailable();
+    } catch {
+      return { ok: false, response: Response.json({ error: "项目同步未完成或暂时无法确认，请在 Roadmap 重试改名或稍后重试。" }, { status: 503 }) };
+    }
+  }
   return { ok: true, session };
 }
 
@@ -64,7 +81,9 @@ export async function requireViewer(page: string): Promise<
   | { ok: true; session: EditSession }
   | { ok: false; response: Response }
 > {
-  const session = await getEditSession(page);
+  let session: EditSession | null;
+  try { session = await getEditSession(page); }
+  catch { return { ok: false, response: Response.json({ error: "权限服务暂时不可用，请稍后重试" }, { status: 503 }) }; }
   if (!session) return { ok: false, response: Response.json({ error: "未登录,请先登录" }, { status: 401 }) };
   if (!session.canAccess) {
     return { ok: false, response: Response.json({ error: `无 ${page} 访问权限` }, { status: 403 }) };
@@ -76,9 +95,24 @@ export async function requireAdministrator(superOnly = false): Promise<
   | { ok: true; session: EditSession }
   | { ok: false; response: Response }
 > {
-  const session = await getEditSession();
+  let session: EditSession | null;
+  try { session = await getEditSession(); }
+  catch { return { ok: false, response: Response.json({ error: "权限服务暂时不可用，请稍后重试" }, { status: 503 }) }; }
   if (!session) return { ok: false, response: Response.json({ error: "未登录,请先登录" }, { status: 401 }) };
   const allowed = superOnly ? session.role === "super_admin" : session.role === "admin" || session.role === "super_admin";
   if (!allowed) return { ok: false, response: Response.json({ error: "无管理权限" }, { status: 403 }) };
+  return { ok: true, session };
+}
+
+/** Restrict owner-only actions, including granting and revoking administrator roles. */
+export async function requireAdministrationOwner(): Promise<
+  | { ok: true; session: EditSession }
+  | { ok: false; response: Response }
+> {
+  let session: EditSession | null;
+  try { session = await getEditSession(); }
+  catch { return { ok: false, response: Response.json({ error: "权限服务暂时不可用，请稍后重试" }, { status: 503 }) }; }
+  if (!session) return { ok: false, response: Response.json({ error: "Sign in required" }, { status: 401 }) };
+  if (!isAdministrationOwner(session.email)) return { ok: false, response: Response.json({ error: "Owner access required" }, { status: 403 }) };
   return { ok: true, session };
 }
